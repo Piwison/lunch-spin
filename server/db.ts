@@ -966,6 +966,20 @@ export async function acceptSpin(
   return { restaurantId: row.restaurantId, isShared };
 }
 
+/** Let go of an announced decision because its own author is spinning for
+ *  another one (shared/todaysAnswer.ts `replacesMine`). Un-accepted, it stops
+ *  being pinned and the last-spin-of-the-day rule does the rest: the old place
+ *  sits out until midnight and is not counted as a lunch. Scoped to the author,
+ *  like acceptSpin, so a spin can never retire a teammate's decision. */
+export async function releaseAcceptedSpin(spinId: number, wheelId: number, userId: number): Promise<void> {
+  const db = await getDb();
+  if (!db) throw new Error("DB unavailable");
+  await db
+    .update(spinHistory)
+    .set({ accepted: false })
+    .where(and(eq(spinHistory.id, spinId), eq(spinHistory.wheelId, wheelId), eq(spinHistory.spunBy, userId)));
+}
+
 // Recent notifications for wheels this user belongs to, excluding ones they
 // triggered themselves. `unread` is computed against the user's read high-water
 // mark. Newest first, capped so the bell panel stays a short list.

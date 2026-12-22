@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { breaksAtSpaces } from "@shared/displayFit";
 import {
   EASE_DECAY,
   EASE_EXIT,
@@ -881,7 +882,14 @@ export default function SpinWheel({
                         WebkitBoxOrient: "vertical" as const,
                         WebkitLineClamp: tier.lines,
                         textWrap: "balance" as const,
-                        wordBreak: "break-word" as const,
+                        // At the name's own space when that is enough
+                        // (八方雲集／內湖店), otherwise wherever it has to.
+                        wordBreak: breaksAtSpaces(
+                          seg.label,
+                          Math.floor(bandWidth / (tier.fontPx * labelScale * 1.02)),
+                        )
+                          ? ("keep-all" as const)
+                          : ("break-word" as const),
                       }
                     : { whiteSpace: "nowrap" as const }),
                 });

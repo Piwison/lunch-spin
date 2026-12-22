@@ -28,7 +28,11 @@ product's core. These rules are subtle and easy to break. Source of truth:
    (`classifySpins`). The unit is the person: Ben's spin never replaces Amy's.
    A lunch that is not skipped and not the person's last spin of the day is
    `respun`. Every consumer — exclusion, stats, fairness, cuisine rotation,
-   History, the today card — calls `shared/lunch.ts`; none re-derives it.
+   History, today's answer — calls `shared/lunch.ts`; none re-derives it.
+   Accepting pins a spin, so a person who announced X and then spins for another
+   place must name X as `spins.create.replacesSpinId` (`replacesMine`), or they
+   have decided twice. The server releases it only if it is the caller's own.
+   Which decision the Wheel tab leads with is `shared/todaysAnswer.ts`.
 1. **Most-recent spin wins.** A restaurant's exclusion is decided only by its
    single latest spin inside the window; older spins are ignored.
 2. **`manuallyReenabled` overrides exclusion.** If the latest spin row has

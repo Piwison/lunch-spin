@@ -67,6 +67,10 @@ here, pick one, use it everywhere, and add it here in the same commit.
 | Spin again | 再轉一次 |
 | Lock it in / accept | 就吃這家 |
 | Today it's… (result eyebrow) | 今天就吃 |
+| Send to group (the answer, into the team chat) | 傳到群組 |
+| Pick another place / Spin for myself (from today's answer, back to the wheel) | 換一家 / 自己轉一次 |
+| Keep it / Today's answer (the way back) | 不換了 / 回今天的答案 |
+| Didn't go → Just me / Nobody went | 沒去 → 只有我沒去 / 大家都沒去 |
 | Create wheel / New wheel | 建立輪盤 / 新輪盤 |
 | Save / Save changes | 儲存 / 儲存變更 |
 | Remove | 移除 |

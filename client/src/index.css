@@ -863,6 +863,53 @@
     }
   }
 
+  /* Spin on a phone: docked above the nav, whatever height the nav is on this
+     device (failure mode 41). It was the last thing in the column — at y=836 on
+     a 664px screen with a team wheel's panels above it — so the product's one
+     verb had to be scrolled to. From 768 up it is an ordinary row. */
+  @media (max-width: 767.98px) {
+    .spin-bar {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: calc(var(--dock-height) + 0.75rem);
+      z-index: 30;
+      max-width: 24rem;
+      margin-inline: auto;
+      padding-inline: 1rem;
+    }
+    .spin-bar > [data-slot="button"] {
+      box-shadow: var(--glass-card-shadow);
+    }
+    /* The list dissolves before it reaches the button instead of poking out round
+       it, or showing as a clipped line in the gap above the nav. Gone just
+       inside the dock's top edge: the dock is glass and needs the content behind
+       it (failure mode 31). */
+    .spin-bar::before {
+      content: "";
+      position: absolute;
+      inset: -1.5rem -100vw -2.25rem;
+      z-index: -1;
+      /* Soft at both ends: --background is the ground gradient's flat middle, so
+         a hard end shows as a seam across the page. */
+      background: linear-gradient(
+        to bottom,
+        transparent,
+        var(--background) 1.5rem calc(100% - 0.75rem),
+        transparent
+      );
+      pointer-events: none;
+    }
+    /* What scrolls under it ends clear of it: the button, its gap, and air. */
+    .pb-spin-bar {
+      padding-bottom: calc(var(--control-lg) + 2rem);
+    }
+    /* …and the "this replaces X" line, when it stands above the button. */
+    .pb-spin-bar[data-strip="true"] {
+      padding-bottom: calc(var(--control-lg) + var(--control-md) + 2.75rem);
+    }
+  }
+
   /* Above md the dock does not exist, so its height is zero — and the wheel's
      zoom camera, which measures the run from the pointer down to the dock,
      needs that to be true rather than inferred. */

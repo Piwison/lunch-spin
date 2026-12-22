@@ -934,6 +934,11 @@ async function acceptSpin(spinId, wheelId, actorUserId) {
   }
   return { restaurantId: row.restaurantId, isShared };
 }
+async function releaseAcceptedSpin(spinId, wheelId, userId) {
+  const db = await getDb();
+  if (!db) throw new Error("DB unavailable");
+  await db.update(spinHistory).set({ accepted: false }).where(and(eq(spinHistory.id, spinId), eq(spinHistory.wheelId, wheelId), eq(spinHistory.spunBy, userId)));
+}
 async function getNotificationsForUser(userId, limit = 20) {
   const db = await getDb();
   if (!db) return [];
@@ -3026,7 +3031,7 @@ var appRouter = router({
     bootstrap: publicProcedure.input(z2.object({ wheelId: z2.number().nullable().optional() })).query(async ({ ctx, input }) => {
       const user = ctx.user;
       if (!user) {
-        return { user: null, wheels: [], wheelId: null, wheel: null, restaurants: [], tags: [], ratings: [] };
+        return { user: null, wheels: [], wheelId: null, wheel: null, restaurants: [], tags: [], ratings: [], today: [] };
       }
       const guessedWheelId = speculativeWheelId(input.wheelId, user.defaultWheelId);
       const [wheels2, guessedWheel] = await Promise.all([
@@ -3039,21 +3044,22 @@ var appRouter = router({
         user.defaultWheelId
       );
       if (wheelId == null) {
-        return { user, wheels: wheels2, wheelId: null, wheel: null, restaurants: [], tags: [], ratings: [] };
+        return { user, wheels: wheels2, wheelId: null, wheel: null, restaurants: [], tags: [], ratings: [], today: [] };
       }
       const wheel = wheelId === guessedWheelId ? guessedWheel : await getWheelById(wheelId);
       if (!wheel) {
-        return { user, wheels: wheels2, wheelId, wheel: null, restaurants: [], tags: [], ratings: [] };
+        return { user, wheels: wheels2, wheelId, wheel: null, restaurants: [], tags: [], ratings: [], today: [] };
       }
-      const [members, owner, rests, tagRows, ratingRows, exclusions] = await Promise.all([
+      const now = /* @__PURE__ */ new Date();
+      const [members, owner, rests, tagRows, ratingRows, exclusions, todayRows] = await Promise.all([
         getWheelMembers(wheelId),
         getUserById(wheel.ownerId),
         getRestaurantsByWheel(wheelId),
         getTagsForWheel(wheelId),
         getWheelRatingRows(wheelId),
-        getExclusions(wheelId, wheel.exclusionDays)
+        getExclusions(wheelId, wheel.exclusionDays),
+        getSpinsSince(wheelId, startOfTaipeiDay(now))
       ]);
-      const now = /* @__PURE__ */ new Date();
       const restaurants2 = rests.map((r) => ({
         ...r,
         isExcluded: exclusions.has(r.id),
@@ -3067,7 +3073,11 @@ var appRouter = router({
         wheel: { ...wheel, members, owner },
         restaurants: restaurants2,
         tags: tagRows,
-        ratings: summarizeRatings(ratingRows, user.id)
+        ratings: summarizeRatings(ratingRows, user.id),
+        // Whether lunch is already decided decides what the Wheel tab IS, so it
+        // has to arrive with the entry payload — a second request would show a
+        // wheel asking to be spun and then take it away.
+        today: todayView(todayRows, now, user.id).today
       };
     }),
     // ── Guest (no sign-in) reads ──────────────────────────────────────────────
@@ -3809,7 +3819,14 @@ var appRouter = router({
     // the client. The candidate ids are the restaurants currently on the
     // caller's wheel (after their tag filter); the server re-validates them
     // against the wheel and the live exclusion window before choosing.
-    create: protectedProcedure.input(z2.object({ wheelId: z2.number(), candidateIds: z2.array(z2.number()).min(1) })).mutation(async ({ ctx, input }) => {
+    create: protectedProcedure.input(
+      z2.object({
+        wheelId: z2.number(),
+        candidateIds: z2.array(z2.number()).min(1),
+        // The caller's own announced decision this spin takes the place of.
+        replacesSpinId: z2.number().optional()
+      })
+    ).mutation(async ({ ctx, input }) => {
       const [wheel, isMember] = await Promise.all([
         getWheelById(input.wheelId),
         isWheelMember(input.wheelId, ctx.user.id)
@@ -3890,7 +3907,8 @@ var appRouter = router({
       }
       const [id] = await Promise.all([
         recordSpin(input.wheelId, restaurantId, ctx.user.id),
-        clearRoundVotes(input.wheelId)
+        clearRoundVotes(input.wheelId),
+        input.replacesSpinId == null ? void 0 : releaseAcceptedSpin(input.replacesSpinId, input.wheelId, ctx.user.id)
       ]);
       return { id, restaurantId };
     }),

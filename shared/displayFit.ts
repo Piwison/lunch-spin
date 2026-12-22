@@ -62,20 +62,50 @@ export type DisplayFit = {
   fontPx: number;
   /** How many lines the name is expected to take, 1 or 2. */
   lines: number;
+  /** Break only at the name's own spaces ("八方雲集／內湖店"), because every word
+   *  fits a line and the words fill no more than two. Otherwise a name has to be
+   *  allowed to break between any two characters or it runs off the screen. */
+  keepWords: boolean;
 };
+
+/**
+ * Whether `name`, broken only at its own spaces, stays within two lines of
+ * `perLine` full-width characters — the wheel's labels ask this too, so a branch
+ * name splits in the same place on the disc and on the sheet.
+ */
+export function breaksAtSpaces(name: string, perLine: number): boolean {
+  const words = name.trim().split(/\s+/);
+  if (words.length < 2) return false;
+  let lines = 1;
+  let used = 0;
+  for (const word of words) {
+    const w = emWidth(word);
+    if (w > perLine) return false;
+    if (used === 0) used = w;
+    else if (used + 0.5 + w <= perLine) used += 0.5 + w;
+    else {
+      lines++;
+      used = w;
+    }
+  }
+  return lines <= DISPLAY_MAX_LINES;
+}
 
 /**
  * The largest size at which `name` fits `containerPx` in at most two lines.
  *
  * Falls back to the largest size when the container has not been measured yet
  * (width 0), so the first paint is the intended one rather than the smallest.
+ * `maxPx` is the ceiling for a surface where the name shares the page with other
+ * things rather than having it to itself.
  */
-export function fitDisplayName(name: string, containerPx: number): DisplayFit {
-  const largest = DISPLAY_SIZES[0];
+export function fitDisplayName(name: string, containerPx: number, maxPx: number = DISPLAY_SIZES[0]): DisplayFit {
+  const sizes = DISPLAY_SIZES.filter((px) => px <= maxPx);
+  const largest = sizes[0] ?? DISPLAY_SIZES[DISPLAY_SIZES.length - 1];
   const width = emWidth(name);
-  if (containerPx <= 0 || width === 0) return { fontPx: largest, lines: 1 };
+  if (containerPx <= 0 || width === 0) return { fontPx: largest, lines: 1, keepWords: false };
 
-  for (const fontPx of DISPLAY_SIZES) {
+  for (const fontPx of sizes) {
     // Capacity is WHOLE characters per line, not a fractional split. CJK breaks
     // between any two characters, so a line holds floor(container / font) ems
     // and the remainder is wasted — thirteen characters at 50px in a 342px box
@@ -84,9 +114,11 @@ export function fitDisplayName(name: string, containerPx: number): DisplayFit {
     const perLine = Math.floor(containerPx / fontPx);
     if (perLine < 1) continue;
     const lines = Math.ceil(width / perLine);
-    if (lines <= DISPLAY_MAX_LINES) return { fontPx, lines: Math.max(1, lines) };
+    if (lines <= DISPLAY_MAX_LINES) {
+      return { fontPx, lines: Math.max(1, lines), keepWords: breaksAtSpaces(name, perLine) };
+    }
   }
   // Longer than two lines at every size: take the smallest and let the element's
   // own line clamp end it.
-  return { fontPx: DISPLAY_SIZES[DISPLAY_SIZES.length - 1], lines: DISPLAY_MAX_LINES };
+  return { fontPx: DISPLAY_SIZES[DISPLAY_SIZES.length - 1], lines: DISPLAY_MAX_LINES, keepWords: false };
 }
