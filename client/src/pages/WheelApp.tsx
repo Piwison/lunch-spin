@@ -6,10 +6,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useParams } from "wouter";
 import SpinWheel, { WheelSegment } from "@/components/SpinWheel";
 import WinnerSurface from "@/components/WinnerSurface";
-import TodayCard, { type TodayEntry } from "@/components/TodayCard";
+import TodayAnswer, { type TodayEntry } from "@/components/TodayAnswer";
 import RecentLunchPrompt from "@/components/RecentLunchPrompt";
 import { labelTier, SPIN_REVEAL_DELAY_MS } from "@shared/wheelGeometry";
 import { useReducedMotion } from "@/hooks/useReducedMotion";
+import { useRoundMarks } from "@/hooks/useRoundMarks";
 import RestaurantTab from "@/components/RestaurantTab";
 import FilterBar, { FilterTrigger } from "@/components/FilterBar";
 import { SpinWheelIcon } from "@/components/SpinWheelIcon";
@@ -21,11 +22,12 @@ import WheelMembers from "@/components/WheelMembers";
 import { TabRail, type TabRailItem } from "@/components/TabRail";
 import RoundPanel from "@/components/RoundPanel";
 import { toast } from "sonner";
-import { X, AlertTriangle, MapPin, Clock, Clock3, RefreshCw, Plus, Utensils, History, ChevronDown, LogOut, Star, Sun, Moon, Footprints, Settings, Bell, Trash2, Languages } from "lucide-react";
+import { X, AlertTriangle, MapPin, Clock, Clock3, RefreshCw, Plus, Utensils, History, ChevronDown, LogOut, Star, Sun, Moon, Footprints, Settings, Bell, Trash2, Languages, Send } from "lucide-react";
 import { filterRestaurantsByDistance, filterRestaurantsByTags } from "@shared/filter";
-import { applyDietary, EMPTY_SESSION, excludedDietaryTagIds, vetoedIds, type SessionState } from "@shared/session";
+import { applyDietary, applyRoundOps, EMPTY_SESSION, excludedDietaryTagIds, vetoedIds, type SessionState } from "@shared/session";
 import { isFirstRun } from "@shared/onboarding";
 import { nextWheelToOpen } from "@shared/bootstrap";
+import { replacesMine, todaysAnswer, withOwnSpin } from "@shared/todaysAnswer";
 import { diagnoseSpinBlock } from "@shared/spinBlock";
 import { copyIntentUrl, readCopyIntent } from "@shared/copyIntent";
 import { segmentColor } from "@/lib/palette";
@@ -36,6 +38,7 @@ import TeamWheelHandover, { type Handover } from "@/components/TeamWheelHandover
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { shareText } from "@/lib/shareText";
 import { useTheme } from "@/contexts/ThemeContext";
 import { useLang } from "@/i18n";
 import { userError } from "@/lib/userError";
@@ -56,6 +59,15 @@ type Tab = "wheel" | "restaurants" | "history";
 const SPINS_SEEN_KEY = "lw:spinsSeen";
 /** Show the exclusion explainer on this many spins, then retire it. */
 const EXPLAINER_SPINS = 2;
+/** A teammate's spin seen within this long of happening was watched live: hold
+ *  the answer back and offer the replay. Older than that, the viewer was away
+ *  and came back to find out what lunch is — so just show it. One realtime poll
+ *  (3s) past the reveal, plus slack for a slow one. */
+const LIVE_SPIN_MS = SPIN_REVEAL_DELAY_MS + 5_000;
+
+/** Where "Directions" goes: the restaurant's saved map link, else a name search. */
+const mapUrlFor = (name: string, saved: string | null | undefined) =>
+  saved?.trim() || `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(name)}`;
 
 /* `ComponentType`, not `typeof Utensils`: the Wheel tab's icon is drawn in this
    repo rather than borrowed from lucide, and TabRail only ever asks an icon for
@@ -82,6 +94,10 @@ function seedFromBootstrap(utils: ReturnType<typeof trpc.useUtils>, data: Bootst
     utils.restaurants.list.setData({ wheelId: data.wheelId }, data.restaurants);
     utils.tags.list.setData({ wheelId: data.wheelId }, data.tags);
     utils.restaurants.ratings.setData({ wheelId: data.wheelId }, data.ratings);
+    // Shared wheels read today from wheels.realtime, but fall back to this until
+    // that first poll answers — so nobody sees a wheel asking to be spun, and
+    // then the answer. Absent from a payload cached before this field existed.
+    if (data.today) utils.spins.today.setData({ wheelId: data.wheelId }, data.today);
   }
 }
 
@@ -125,6 +141,22 @@ export default function WheelApp() {
   // Replaying a teammate's spin on this wheel: the server already chose, so this
   // only animates to their result. Null for every spin of your own.
   const [replay, setReplay] = useState<{ restaurantId: number; name: string; by: string } | null>(null);
+  /** The wheel this viewer asked to see again although today is decided ("pick
+   *  another"). Keyed by wheel, so switching wheels drops it. */
+  const [choosingOn, setChoosingOn] = useState<number | null>(null);
+  /** My spin that has landed but is not in the server's list yet, and the
+   *  announced decision of mine it replaced (shared/todaysAnswer.ts). */
+  const [ownSpin, setOwnSpin] = useState<{ wheelId: number; entry: TodayEntry; replaced: number | null } | null>(null);
+  const replacingRef = useRef<number | null>(null);
+  /** A teammate's spin being offered as a replay: kept off the page until the
+   *  viewer has had the chance to watch it. */
+  const [heldSpinId, setHeldSpinId] = useState<number | null>(null);
+  const releaseHeld = useCallback((id: number) => setHeldSpinId((cur) => (cur === id ? null : cur)), []);
+  const [sharing, setSharing] = useState(false);
+  /** Spins whose message has left from here. On a shared wheel an announced spin
+   *  says so by itself (`accepted`); this covers the moment before the server
+   *  answers, a teammate's pick passed on, and personal wheels. */
+  const [sentSpinIds, setSentSpinIds] = useState<ReadonlySet<number>>(new Set());
   const [notifOpen, setNotifOpen] = useState(false);
   const [presentUserIds, setPresentUserIds] = useState<number[]>([]);
   const [sharedText, setSharedText] = useState<string | null>(null);
@@ -451,8 +483,7 @@ export default function WheelApp() {
   // Open a notification's restaurant in Google Maps — mirrors the result modal's
   // DIRECTIONS: saved mapUrl if present, else a name search.
   const openNotificationMap = (n: { mapUrl: string | null; restaurantName: string }) => {
-    const url = n.mapUrl?.trim() || `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(n.restaurantName)}`;
-    window.open(url, "_blank", "noopener,noreferrer");
+    window.open(mapUrlFor(n.restaurantName, n.mapUrl), "_blank", "noopener,noreferrer");
   };
 
   // On app entry, surface the single newest unread notification as a toast —
@@ -468,6 +499,13 @@ export default function WheelApp() {
     const KEY = "lw:lastToastedNotifId";
     if (latest.id <= Number(localStorage.getItem(KEY) || 0)) return;
     localStorage.setItem(KEY, String(latest.id));
+    // The page behind the toast is already this answer.
+    if (
+      activeTabRef.current === "wheel" &&
+      latest.wheelId === selectedWheelId &&
+      todayEntries.some((e) => e.restaurantId === latest.restaurantId)
+    )
+      return;
     toast(t("app.notification.toast", { actor: latest.actorName || t("app.someone"), restaurant: latest.restaurantName }), {
       description: t("app.notification.desc", { wheel: latest.wheelName }),
       action: { label: t("app.directions"), onClick: () => openNotificationMap(latest) },
@@ -657,12 +695,13 @@ export default function WheelApp() {
   });
   const toggleMyDietary = (tagId: number) =>
     setDietary.mutate({ tagIds: myDietary.includes(tagId) ? myDietary.filter((id) => id !== tagId) : [...myDietary, tagId] });
+  const roundMarks = useRoundMarks(selectedWheelId, (e) => toast.error(userError(e, t)));
   const session: SessionState = useMemo(
     () =>
       isShared
-        ? (realtimeQuery.data?.session ?? EMPTY_SESSION)
+        ? applyRoundOps(realtimeQuery.data?.session ?? EMPTY_SESSION, user?.id ?? 0, roundMarks.ops)
         : { ...EMPTY_SESSION, dietary: user && myDietary.length > 0 ? [{ userId: user.id, tagIds: myDietary }] : [] },
-    [isShared, realtimeQuery.data?.session, myDietary, user],
+    [isShared, realtimeQuery.data?.session, roundMarks.ops, myDietary, user],
   );
 
   // Today's lunches. A shared wheel already polls wheels.realtime, which carries
@@ -672,7 +711,34 @@ export default function WheelApp() {
     { wheelId: selectedWheelId! },
     { enabled: !!selectedWheelId && !isShared && seeded && !!user },
   );
-  const todayEntries: TodayEntry[] = (isShared ? realtimeQuery.data?.today : todayQuery.data) ?? [];
+  // `todayQuery.data` for a shared wheel is the entry payload's copy: the query
+  // itself never runs there, it is only read until the first poll answers.
+  const todayRows: TodayEntry[] | undefined = (isShared ? realtimeQuery.data?.today : undefined) ?? todayQuery.data;
+  // The persisted entry payload predates a decision made since. Keep its copy of
+  // today current, or reloading after lunch is settled paints a wheel asking to
+  // be spun and swaps it for the answer a round trip later.
+  useEffect(() => {
+    if (!todayRows || !user || !selectedWheelId) return;
+    const cached = readBootCache<BootstrapPayload>(user.id);
+    if (cached?.wheelId === selectedWheelId) saveBootCache({ ...cached, today: todayRows });
+  }, [todayRows, user, selectedWheelId]);
+  /** Still asking whether lunch is decided. Hold the loader rather than show a
+   *  wheel that may be taken away a moment later. */
+  const todayPending = !todayRows && (isShared ? realtimeQuery.isLoading : todayQuery.isLoading);
+  const todayEntries = useMemo(
+    () =>
+      withOwnSpin(
+        todayRows ?? [],
+        ownSpin && ownSpin.wheelId === selectedWheelId ? ownSpin.entry : null,
+        ownSpin?.replaced ?? null,
+      ),
+    [todayRows, ownSpin, selectedWheelId],
+  );
+  const answer = user ? todaysAnswer(todayEntries, user.id, new Date(), heldSpinId) : null;
+  const choosing = choosingOn != null && choosingOn === selectedWheelId;
+  /** The Wheel tab is one of two things: a wheel, or today's answer. */
+  const showAnswer =
+    !!answer && !choosing && !isSpinning && !showResult && !createSpin.isPending;
 
   // Latest spin: surface a teammate's spin (skip our own) — but only once their
   // own wheel has landed. The toast names who, never what; the answer is theirs
@@ -684,8 +750,11 @@ export default function WheelApp() {
     return () => {
       revealTimers.current.forEach((id) => window.clearTimeout(id));
       revealTimers.current = [];
+      setHeldSpinId(null);
     };
   }, [selectedWheelId]);
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
   /** Always the current render's replay starter, for toast actions that fire later. */
   const startReplayRef = useRef<(r: { restaurantId: number; name: string; by: string }) => void>(() => {});
   useEffect(() => {
@@ -707,13 +776,29 @@ export default function WheelApp() {
         // ageMs is the server's own measure of how old the spin is, so a phone
         // whose clock is off by seconds still waits the right amount.
         const wait = Math.max(0, SPIN_REVEAL_DELAY_MS - latest.ageMs);
+        const live = latest.ageMs < LIVE_SPIN_MS;
+        const { id } = latest;
+        if (live) setHeldSpinId(id);
         const timer = window.setTimeout(() => {
-          toast(t("app.realtime.spun", { name: by }), {
-            icon: "🎡",
-            // Long enough to reach for: the button is the point of this toast.
-            duration: 12_000,
-            action: { label: t("app.realtime.see"), onClick: () => startReplayRef.current(target) },
-          });
+          // Back from another app with the answer already on the page: a toast
+          // offering to show it would only cover it up.
+          if (live || activeTabRef.current !== "wheel") {
+            toast(t("app.realtime.spun", { name: by }), {
+              icon: "🎡",
+              // Long enough to reach for: the button is the point of this toast.
+              duration: 12_000,
+              action: {
+                label: t("app.realtime.see"),
+                onClick: () => {
+                  startReplayRef.current(target);
+                  releaseHeld(id);
+                },
+              },
+              // Not watched: the page turns into the answer when the offer ends.
+              onAutoClose: () => releaseHeld(id),
+              onDismiss: () => releaseHeld(id),
+            });
+          }
           // Deferred with the toast: the refetch drops the winner off this
           // wheel, and a pane vanishing is the answer too.
           refetchRestaurants();
@@ -723,12 +808,6 @@ export default function WheelApp() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [realtimeQuery.data?.latestSpin, user]);
-
-  // Refetch the round state right after my own action so it reflects instantly
-  // (instead of waiting for the next ~3s poll).
-  const refreshSession = () => {
-    if (selectedWheelId) utils.wheels.realtime.invalidate({ wheelId: selectedWheelId });
-  };
 
   // The viewer's own stars, for the "how was it?" prompt (which never asks about
   // a place you have already rated).
@@ -743,7 +822,12 @@ export default function WheelApp() {
         utils.stats.tasteProfile.invalidate({ wheelId: selectedWheelId });
       }
     },
+    onError: (e) => toast.error(userError(e, t)),
   });
+  const teamRatings = useMemo(
+    () => new Map((ratingSummaries ?? []).map((s) => [s.restaurantId, s.average])),
+    [ratingSummaries],
+  );
   const ratedRestaurantIds = useMemo(
     () => new Set((ratingSummaries ?? []).filter((s) => s.myStars != null).map((s) => s.restaurantId)),
     [ratingSummaries],
@@ -765,9 +849,6 @@ export default function WheelApp() {
     },
     onError: (e) => toast.error(userError(e, t)),
   });
-  const vetoMutation = trpc.session.veto.useMutation({ onSuccess: refreshSession });
-  const voteMutation = trpc.session.vote.useMutation({ onSuccess: refreshSession });
-  const clearRound = trpc.session.clear.useMutation({ onSuccess: refreshSession });
 
   const addShared = trpc.restaurants.addBulk.useMutation({
     onSuccess: (res) => {
@@ -863,16 +944,46 @@ export default function WheelApp() {
     pendingRestaurantRefresh.current = false;
     refetchRestaurants();
     if (selectedWheelId) {
-      if (isShared) utils.wheels.realtime.invalidate({ wheelId: selectedWheelId });
-      else utils.spins.today.invalidate({ wheelId: selectedWheelId });
+      const refreshed = isShared
+        ? utils.wheels.realtime.invalidate({ wheelId: selectedWheelId })
+        : utils.spins.today.invalidate({ wheelId: selectedWheelId });
+      // The server's list is the truth from here on: my copy only bridged the
+      // round trip, and kept any longer it would resurrect a spin since undone.
+      void refreshed.then(() => setOwnSpin((cur) => (cur === ownSpin ? null : cur)));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resultOnScreen]);
+
+  /** The spin stands as today's lunch the moment it is made (shared/lunch.ts), so
+   *  the tab can turn into the answer as soon as the result is out of the way. */
+  const settleOwnSpin = (id: number, segment: WheelSegment) => {
+    if (!user || !selectedWheelId) return;
+    const r = restaurants?.find((x) => x.id === segment.id);
+    setOwnSpin({
+      wheelId: selectedWheelId,
+      replaced: replacingRef.current,
+      entry: {
+        spinId: id,
+        restaurantId: segment.id,
+        name: segment.label,
+        spunBy: user.id,
+        spunByName: user.name,
+        spunAt: new Date(),
+        accepted: false,
+        walkSeconds: r?.walkSeconds ?? null,
+        openStatus: r?.openStatus ?? "unknown",
+        closesAt: r?.closesAt ?? null,
+        mapUrl: r?.mapUrl ?? null,
+      },
+    });
+  };
 
   const handleSpinEnd = (segment: WheelSegment) => {
     setIsSpinning(false);
     setSpinResult(segment);
     setShowResult(true);
+    setChoosingOn(null);
+    if (!replay && spinId != null) settleOwnSpin(spinId, segment);
     // The counter that retires the one-time exclusion explainer. A replay is not
     // your spin and shows no explainer.
     if (!replay) setSpinsSeen((n) => {
@@ -914,10 +1025,15 @@ export default function WheelApp() {
     // the server round-trip (serverless cold start) instead of dead-waiting.
     setTargetId(null);
     setIsSpinning(true);
+    replacingRef.current = user ? replacesMine(todayEntries, user.id, new Date()) : null;
     try {
+      // A vote shows on screen before the server has it, so a spin right behind
+      // one waits its turn: what the panel says is what gets weighed.
+      await roundMarks.heard();
       const { id, restaurantId } = await createSpin.mutateAsync({
         wheelId: selectedWheelId,
         candidateIds: wheelSegments.map((s) => s.id),
+        replacesSpinId: replacingRef.current ?? undefined,
       });
       setSpinId(id);
       setTargetId(restaurantId);
@@ -991,11 +1107,18 @@ export default function WheelApp() {
     if (!selectedWheelId || !only || createSpin.isPending || isSpinning) return;
     setReplay(null);
     setSpinError(null);
+    replacingRef.current = user ? replacesMine(todayEntries, user.id, new Date()) : null;
     try {
-      const { id } = await createSpin.mutateAsync({ wheelId: selectedWheelId, candidateIds: [only.id] });
+      const { id } = await createSpin.mutateAsync({
+        wheelId: selectedWheelId,
+        candidateIds: [only.id],
+        replacesSpinId: replacingRef.current ?? undefined,
+      });
       setSpinId(id);
       setSpinResult(only);
       setShowResult(true);
+      setChoosingOn(null);
+      settleOwnSpin(id, only);
       pendingRestaurantRefresh.current = true;
     } catch (e) {
       const code = (e as { data?: { code?: string } | null } | null)?.data?.code;
@@ -1004,30 +1127,71 @@ export default function WheelApp() {
   };
 
   const handleReSpin = () => {
+    // Stay on the wheel: the spin being replaced is today's answer until the new
+    // one starts, and one frame of the answer page would unmount the disc.
+    setChoosingOn(selectedWheelId);
     setShowResult(false);
     setSpinResult(null);
     setSpinId(null);
     requestAnimationFrame(() => handleSpin());
   };
 
-  // ACCEPT — "Tell the team" on a shared wheel, "Sounds good" on a personal one.
-  // Closing the result any other way already leaves this spin as today's lunch
-  // (shared/lunch.ts: the last spin of the day counts). Accepting pins it — a
-  // later respin by the same person no longer replaces it — and on a shared
-  // wheel notifies the team.
-  const handleAccept = () => {
-    if (selectedWheelId && spinId != null) {
-      acceptSpin.mutate({ wheelId: selectedWheelId, spinId });
+  /**
+   * Send today's answer to the group chat, where the people waiting for it are.
+   *
+   * On a shared wheel, sending my own decision also announces it in the app
+   * (spins.accept): teammates get the bell, and the decision is pinned so that
+   * playing with the wheel afterwards cannot undo what they were told. Only once
+   * the message actually left — closing the share sheet announces nothing.
+   *
+   * Returns whether it went out.
+   */
+  const sendToGroup = async (entry: Pick<TodayEntry, "spinId" | "name" | "mapUrl" | "walkSeconds" | "openStatus" | "closesAt">, announceSpinId: number | null) => {
+    if (sharing) return false;
+    const facts = [
+      wheelData?.distanceEnabled && entry.walkSeconds != null ? walkLabel(t, entry.walkSeconds / 60) : null,
+      entry.openStatus !== "closed" && entry.closesAt ? t("wheel.today.openTill", { time: entry.closesAt }) : null,
+    ].filter(Boolean);
+    const text = [
+      t("wheel.share.headline", { name: entry.name }),
+      facts.join(" · "),
+      mapUrlFor(entry.name, entry.mapUrl),
+    ].filter(Boolean).join("\n");
+    setSharing(true);
+    const outcome = await shareText(text);
+    setSharing(false);
+    if (outcome === "cancelled") return false;
+    if (outcome === "failed") {
+      toast.error(t("wheel.share.failed"), {
+        description: <span className="whitespace-pre-line break-all select-text">{text}</span>,
+        duration: 15_000,
+      });
+      return false;
     }
-    setShowResult(false);
+    if (outcome === "copied") toast.success(t("wheel.share.copied"));
+    setSentSpinIds((ids) => new Set(ids).add(entry.spinId));
+    if (isShared && announceSpinId != null && selectedWheelId) {
+      acceptSpin.mutate({ wheelId: selectedWheelId, spinId: announceSpinId });
+    }
+    return true;
   };
 
-  const openDirections = (segment: WheelSegment) => {
-    // Prefer the restaurant's saved Google Maps link; fall back to a name search.
-    const saved = restaurants?.find((r) => r.id === segment.id)?.mapUrl?.trim();
-    const url = saved || `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(segment.label)}`;
-    window.open(url, "_blank", "noopener,noreferrer");
+  // The result's one primary action. On a shared wheel it sends the answer to
+  // the group; on a personal one there may be nobody to send it to, so it is
+  // "Sounds good" and sending is offered on the answer page. Closing the result
+  // any other way already leaves this spin as today's lunch (shared/lunch.ts:
+  // the last spin of the day counts).
+  const handleAccept = async () => {
+    if (!isShared) {
+      if (selectedWheelId && spinId != null) acceptSpin.mutate({ wheelId: selectedWheelId, spinId });
+      setShowResult(false);
+      return;
+    }
+    if (ownSpin && (await sendToGroup(ownSpin.entry, spinId))) setShowResult(false);
   };
+
+  const openDirections = (name: string, saved: string | null | undefined) =>
+    window.open(mapUrlFor(name, saved), "_blank", "noopener,noreferrer");
 
   const toggleTag = (tagId: number) => {
     setSelectedTagIds((prev) =>
@@ -1035,11 +1199,18 @@ export default function WheelApp() {
     );
   };
 
+  /** The result is put away, however that happened. The replay goes with it: it
+   *  is what keeps a teammate's (already excluded) pick on this wheel. */
+  const closeResult = () => {
+    setShowResult(false);
+    setReplay(null);
+  };
+
   // Result overlay is a hand-rolled dialog (not a Radix primitive), so wire up
   // Escape-to-close ourselves to keep it keyboard-dismissable.
   useEffect(() => {
     if (!showResult) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setShowResult(false); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") closeResult(); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [showResult]);
@@ -1066,6 +1237,15 @@ export default function WheelApp() {
       "transform var(--dur-windup) var(--ease-standard), filter var(--dur-windup) var(--ease-standard), opacity var(--dur-windup) var(--ease-standard)",
     pointerEvents: cameraIn ? "none" : undefined,
   };
+
+  /** The stack under the wheel leaves altogether: the zoomed disc is there. */
+  const goneStyle: React.CSSProperties = { ...recedeStyle, opacity: cameraIn ? 0 : 1 };
+  /** The panels that follow the wheel on a phone and stand beside it from 768 up:
+   *  gone where the zoomed disc covers them, merely receded where it does not. */
+  const goneOnPhone = cameraIn && "max-md:opacity-0!";
+
+  /** What a new spin would do to today's decision, said before the tap. */
+  const myDecision = todayEntries.filter((e) => e.spunBy === user?.id).at(-1);
 
   /* One sentence per cause, and the single tap that lifts it. "Closed" has no
      undo — the honest answer is when they open again, not a button that would
@@ -1097,7 +1277,7 @@ export default function WheelApp() {
       case "round":
         return {
           label: t("app.block.clearRound"),
-          run: () => selectedWheelId && clearRound.mutate({ wheelId: selectedWheelId }),
+          run: roundMarks.clear,
         };
       case "filters":
         return {
@@ -1199,31 +1379,6 @@ export default function WheelApp() {
               <DropdownMenuLabel className="px-3 py-2.5 text-sm">{t("app.notifications.label")}</DropdownMenuLabel>
               <DropdownMenuSeparator className="my-0" />
               <div className="max-h-[60vh] overflow-y-auto">
-                {/* This wheel's decision today, and the way to redo it — here
-                    rather than on the wheel screen (see TodayCard). Redoing
-                    closes the panel and spins on the Wheel tab, where the
-                    spin can be seen. */}
-                {selectedWheelId && todayEntries.length > 0 && (
-                  <>
-                    <TodayCard
-                      entries={todayEntries}
-                      currentUserId={user.id}
-                      showWalk={!!wheelData?.distanceEnabled}
-                      onDirections={(e) => {
-                        setNotifOpen(false);
-                        openDirections({ id: e.restaurantId, label: e.name, color: "" });
-                      }}
-                      onRedecide={() => {
-                        setNotifOpen(false);
-                        setCreatingWheel(false);
-                        setActiveTab("wheel");
-                        void handleSpin();
-                      }}
-                      redecideDisabled={spinDisabled}
-                    />
-                    <DropdownMenuSeparator className="my-0" />
-                  </>
-                )}
                 {notifications.length === 0 ? (
                   <div className="px-3 py-6 text-center type-meta text-muted-foreground">
                     {t("app.notifications.empty")}
@@ -1378,7 +1533,7 @@ export default function WheelApp() {
              below it is gone (the picker already says which wheel you are on).
              That is what gets Spin above the fold on a 390x844 phone. */
           trailing={
-            activeTab === "wheel" && selectedWheelId && !creatingWheel ? (
+            activeTab === "wheel" && selectedWheelId && !creatingWheel && !showAnswer ? (
               <FilterBar
                 variant="sheet"
                 open={showFilters}
@@ -1499,112 +1654,60 @@ export default function WheelApp() {
                 </div>
               )
             ) : (
-              <div key={activeTab} className="tab-enter">
+              /* No transform on the Wheel tab's entrance: a transformed ancestor
+                 becomes the containing block of `position: fixed`, so the docked
+                 Spin would slide in with the page and then jump (failure mode
+                 68). It fades; the other tabs keep the 8px rise. */
+              <div key={activeTab} className={activeTab === "wheel" ? "fade-in" : "tab-enter"}>
 
-                {/* ══ TAB 1: WHEEL ══ */}
-                {activeTab === "wheel" && (
-                  /* Ember item 14 — tablet (768–1279) is two columns: the wheel
-                     holds the left column at its drawn size, everything that
-                     supports it (settings, team, round, filter) stacks in a
-                     fixed column on the right. Below 768 and at 1280+ this is
-                     the single centred column it has always been, and the
-                     children keep their DOM order either way, so the wheel is
-                     mounted exactly once at every width. */
-                  <div className="flex flex-col items-center gap-4 px-4 py-4 pb-8 max-w-2xl mx-auto md:grid md:max-w-4xl md:items-start md:gap-6 md:grid-cols-[minmax(0,1fr)_340px] lg:grid-cols-[minmax(0,1fr)_380px] xl:flex xl:max-w-2xl xl:items-center">
-
-                    {/* Settings shortcut — same dialog as the sidebar's kebab menu
-                        (registerSettingsOpener), just faster once you're already
-                        on the wheel. Open to members too, same as that menu item:
-                        the dialog itself is read-only for them.
-                        Desktop only: on mobile this would sit in its own empty
-                        row above Team/Round, so the gear lives in the
-                        wheel-picker pill row instead (WheelSelector.tsx). */}
-                    {selectedWheelId && (
-                      <div className="hidden md:flex w-full justify-end items-center gap-2 -mb-2 md:col-start-2 xl:col-auto" style={recedeStyle}>
-                        {/* Filter, xl and up only. Below xl it already sits in
-                            the wheel-picker row; at xl that row collapses to the
-                            rail and takes the only filter button in the app with
-                            it, which left every wide-screen user — and anyone on
-                            a wheel they had joined rather than created, since
-                            that is who noticed — with no way to reach the
-                            filters at all. This is a second TRIGGER, not a
-                            second FilterBar: one sheet, two buttons. */}
-                        {canFilter && (
-                          <div className="hidden xl:flex">
-                            <FilterTrigger
-                              activeCount={filterActiveCount}
-                              onClick={() => setShowFilters(true)}
-                            />
-                          </div>
-                        )}
-                        <button
-                          onClick={() => settingsOpenerRef.current?.(selectedWheelId)}
-                          aria-label={t("app.settings.aria")}
-                          title={isOwner ? t("app.settings.title") : t("app.settings.viewOnly")}
-                          className="flex items-center justify-center h-11 w-11 rounded-full text-muted-foreground hover:text-foreground hover:bg-white/10 transition-colors active:scale-90"
-                        >
-                          <Settings size={16} />
-                        </button>
-                      </div>
+                {/* ══ TAB 1: WHEEL — or, once lunch is decided, the answer ══ */}
+                {activeTab === "wheel" && showAnswer && answer && (
+                  <TodayAnswer
+                    answer={answer}
+                    currentUserId={user.id}
+                    isShared={isShared}
+                    showWalk={!!wheelData?.distanceEnabled}
+                    ratings={teamRatings}
+                    placesInPlay={wheelSegments.length}
+                    onDirections={(e) => openDirections(e.name, e.mapUrl)}
+                    onShare={(e) => void sendToGroup(e, e.spunBy === user.id && !e.accepted ? e.spinId : null)}
+                    sharing={sharing}
+                    sent={sentSpinIds.has(answer.main.spinId) || (isShared && answer.main.accepted)}
+                    onAnother={() => setChoosingOn(selectedWheelId)}
+                  >
+                    {spinHistory && selectedWheelId && (
+                      <RecentLunchPrompt
+                        spins={spinHistory}
+                        ratedRestaurantIds={ratedRestaurantIds}
+                        currentUserId={user.id}
+                        isShared={isShared}
+                        busy={rateRestaurant.isPending || markSkipped.isPending}
+                        onRate={(restaurantId, stars) =>
+                          rateRestaurant.mutateAsync({ wheelId: selectedWheelId, restaurantId, stars })
+                        }
+                        onSkipped={(spinId) => markSkipped.mutateAsync({ wheelId: selectedWheelId, spinId })}
+                      />
                     )}
-
-                    {/* "How was yesterday's lunch?" — asked after the meal. */}
-                    {spinHistory && user && selectedWheelId && (
-                      <div className="w-full md:col-start-2 xl:col-auto" style={recedeStyle}>
-                        <RecentLunchPrompt
-                          spins={spinHistory}
-                          ratedRestaurantIds={ratedRestaurantIds}
-                          currentUserId={user.id}
-                          rating={rateRestaurant.isPending}
-                          onRate={(restaurantId, stars) =>
-                            rateRestaurant.mutate({ wheelId: selectedWheelId, restaurantId, stars })
-                          }
-                          skipping={markSkipped.isPending}
-                          onSkipped={(spinId) => markSkipped.mutate({ wheelId: selectedWheelId, spinId })}
-                        />
-                      </div>
+                  </TodayAnswer>
+                )}
+                {activeTab === "wheel" && !showAnswer && (
+                  /* Two columns from 768 up: the wheel and Spin on the left,
+                     everything that supports them (settings, team, votes, the
+                     skipped list) stacked on the right. Desktop used to be the
+                     phone's single column, which put Spin below the fold at
+                     1280x800. On a phone the wheel comes first and the rest
+                     follows it, under a Spin docked above the nav. */
+                  <div
+                    data-strip={!!answer && choosing}
+                    className={cn(
+                      "flex flex-col items-center gap-4 px-4 pt-4 max-w-2xl mx-auto md:pb-8",
+                      "md:grid md:max-w-4xl md:items-start md:gap-6 md:grid-cols-[minmax(0,1fr)_340px] lg:grid-cols-[minmax(0,1fr)_380px]",
+                      wheelSegments.length > 0 ? "pb-spin-bar" : "pb-8",
                     )}
-
-                    {/* Team roster + today's votes: two collapsed disclosure
-                        headers that read as one block. They share a wrapper so
-                        the column's 16px gap does not open up between them —
-                        each header's 44px tap row already spaces them, and the
-                        extra gap left the two 11px labels 66px apart, pushing
-                        Spin under the dock on a 390x844 phone. */}
-                    {isShared && (
-                      <div className="w-full flex flex-col md:col-start-2 xl:col-auto" style={recedeStyle}>
-                        {wheelData && (
-                        <WheelMembers
-                          ownerId={wheelData.ownerId}
-                          owner={wheelData.owner}
-                          members={realtimeQuery.data?.members ?? wheelData.members}
-                          currentUserId={user.id}
-                          presentUserIds={presentUserIds}
-                          collapsible
-                        />
-                        )}
-                        <RoundPanel
-                          restaurants={roundCandidates.map((r) => ({ id: r.id, name: r.name, tagIds: r.tags.map((tag) => tag.id) }))}
-                          tags={(tags ?? []).map((t) => ({ id: t.id, name: t.name, color: t.color, category: t.category }))}
-                          session={session}
-                          currentUserId={user.id}
-                          people={[
-                            ...(wheelData?.owner ? [{ userId: wheelData.owner.id, name: wheelData.owner.name, email: wheelData.owner.email }] : []),
-                            ...(realtimeQuery.data?.members ?? wheelData?.members ?? []),
-                          ]}
-                          onAddCuisines={() => setActiveTab("restaurants")}
-                          onVote={(id) => selectedWheelId && voteMutation.mutate({ wheelId: selectedWheelId, restaurantId: id })}
-                          onVeto={(id) => selectedWheelId && vetoMutation.mutate({ wheelId: selectedWheelId, restaurantId: id })}
-                          myDietary={myDietary}
-                          onToggleDietary={toggleMyDietary}
-                          onClear={() => selectedWheelId && clearRound.mutate({ wheelId: selectedWheelId })}
-                          collapsible
-                        />
-                      </div>
-                    )}
+                  >
 
                     {/* ── WHEEL + SPIN CTA ── */}
-                    {restaurantsLoading ? (
+                    {restaurantsLoading || (todayPending && !isSpinning && !showResult) ? (
                       /* The same "Warming up your wheel" loader as the entry gate,
                          so a wheel switch reads as a continuation of that state
                          rather than a new one. It used to be a bare orb blown up
@@ -1612,7 +1715,7 @@ export default function WheelApp() {
                          reading as a spinner and just looks like a broken wheel
                          that failed to draw its labels. The pill below stands in
                          for the SPIN button. */
-                      <div className="flex flex-col items-center gap-8 py-16 w-full md:col-start-1 md:row-start-1 md:row-span-5 xl:col-auto xl:row-auto">
+                      <div className="flex flex-col items-center gap-8 py-16 w-full md:col-start-1 md:row-start-1 md:row-span-5">
                         <BrandLoader label={t("app.loading.warming")} size={72} />
                         {/* Token background, not bg-white/5: on the light theme a
                             5%-white pill over a near-white page is invisible, so
@@ -1632,7 +1735,7 @@ export default function WheelApp() {
                         </button>
                       </div>
                     ) : (
-                      <div className="w-full flex flex-col items-center gap-5 md:col-start-1 md:row-start-1 md:row-span-5 xl:col-auto xl:row-auto">
+                      <div className="w-full flex flex-col items-center gap-5 md:col-start-1 md:row-start-1 md:row-span-5">
                         {/* The wheel. The camera holds its zoom from the moment
                             the spin starts until Lock it in or Respin clears the
                             result — one owner for that fact, passed down, rather
@@ -1663,173 +1766,267 @@ export default function WheelApp() {
                           </div>
                         ) : (
                           /* Gone while the camera is in, not merely receded.
-                             The zoomed disc is 741px tall and now runs past
-                             this stack instead of being clipped off above it,
-                             so the wheel is what occupies this space — and a
-                             half-faded Spin button showing through the middle
-                             of it reads as a rendering fault, not a state. */
-                          <div
-                            className="w-full max-w-sm flex flex-col"
-                            style={{
-                              gap: 20,
-                              ...recedeStyle,
-                              opacity: cameraIn ? 0 : 1,
-                              pointerEvents: cameraIn ? "none" : undefined,
-                            }}
-                          >
-                            <ErrorChip error={spinError} onDismiss={() => setSpinError(null)} />
-
+                             The zoomed disc runs past this stack, so the wheel is
+                             what occupies this space — and a half-faded Spin
+                             button showing through the middle of it reads as a
+                             rendering fault, not a state. */
+                          <>
                             {/* Above 16 places the disc carries indices, so say
                                 where the names are before the user looks for them. */}
-                            {pointerTier.indexOnly && (
-                              <p className="type-meta" style={{ color: "var(--muted-foreground)" }}>
-                                {t("app.wheel.indexHelp")}
+                            {(pointerTier.indexOnly || (wheelSegments.length === 1 && !isSpinning)) && (
+                              <p className="type-meta text-center w-full max-w-sm" style={{ color: "var(--body)", ...goneStyle }}>
+                                {pointerTier.indexOnly
+                                  ? t("app.wheel.indexHelp")
+                                  : t("app.wheel.onlyOne", { name: wheelSegments[0]!.label })}
                               </p>
                             )}
 
-                            {/* A spent or empty Spin goes grey, not pale persimmon —
-                                the same state override GuestWheel's Spin carries. */}
-                            {wheelSegments.length === 1 && !isSpinning && (
-                              <p className="type-meta text-center" style={{ color: "var(--body)" }}>
-                                {t("app.wheel.onlyOne", { name: wheelSegments[0].label })}
-                              </p>
-                            )}
-                            <Button
-                              onClick={wheelSegments.length === 1 && !isSpinning ? handleGoThere : handleSpin}
-                              disabled={spinDisabled}
-                              className={cn("w-full", spinDisabled && "bg-none bg-muted text-muted-foreground")}
+                            {/* Spin. Docked above the nav on a phone, so it is on
+                                screen at any height and any scroll position; in the
+                                flow from 768 up. A sibling of the stacks around it,
+                                never a child: they transform while the camera
+                                moves, and a transformed ancestor captures a fixed
+                                child. With nothing to spin it stays in the flow,
+                                next to the reason and the way out. */}
+                            <div
+                              className={cn("w-full max-w-sm flex flex-col gap-3", wheelSegments.length > 0 && "spin-bar")}
+                              style={goneStyle}
                             >
-                              {isSpinning || createSpin.isPending
-                                ? t("app.wheel.spinning")
-                                : wheelSegments.length === 1
-                                  ? t("app.wheel.goThere")
-                                  : /* Always "Spin", even when it would replace
-                                       today's decision (2026-11, the owner): the
-                                       label is the product's one verb, and the
-                                       way to redo a decision lives under the
-                                       bell with the decision itself. */
-                                    t("app.wheel.spin")}
-                            </Button>
-
-                            {/* The muted line under the stack: how many are on the
-                                wheel, and why the count is lower than the list —
-                                the closed count answers that, so it belongs here
-                                rather than floating somewhere else on the tab. */}
-                            {wheelSegments.length === 0 ? (
-                              /* Name the constraint that is actually holding the
-                                 wheel, and put the undo for it right here — a
-                                 dead end with a disabled button is the one place
-                                 in this app a user cannot reason their way out
-                                 of, because none of the six causes is visible
-                                 from the wheel. `spinBlock` picks the cheapest
-                                 one to lift; the button below undoes exactly it. */
-                              <div
-                                className="glass-chip flex flex-col gap-2.5 px-4 py-3 w-full"
-                                style={{ color: "var(--ink-warm)" }}
-                              >
-                                <span className="type-meta flex items-start gap-2">
-                                  <AlertTriangle
-                                    size={14}
-                                    className="flex-shrink-0 mt-0.5"
-                                    style={{ color: "var(--destructive)" }}
-                                  />
-                                  <span>{spinBlockMessage}</span>
-                                </span>
-                                {spinBlockAction && (
-                                  <Button size="md" onClick={spinBlockAction.run} className="self-start">
-                                    {spinBlockAction.label}
+                              <ErrorChip error={spinError} onDismiss={() => setSpinError(null)} />
+                              {/* Lunch is decided and this viewer asked for the
+                                  wheel again: what this button would do to that
+                                  decision, and the way back to it. */}
+                              {answer && choosing && (
+                                <div className="flex items-center justify-between gap-3">
+                                  <p className="type-meta min-w-0 text-balance" style={{ color: "var(--body)" }}>
+                                    {myDecision
+                                      ? t("wheel.today.willReplace", { name: myDecision.name })
+                                      : t("wheel.today.willStay", {
+                                          name: answer.main.name,
+                                          who: answer.main.spunByName?.trim() || t("app.teammate"),
+                                        })}
+                                  </p>
+                                  <Button
+                                    variant="secondary"
+                                    size="md"
+                                    className="flex-shrink-0"
+                                    onClick={() => setChoosingOn(null)}
+                                  >
+                                    {t(myDecision ? "wheel.today.keep" : "wheel.today.back")}
                                   </Button>
-                                )}
-                              </div>
-                            ) : (
-                              <p className="type-meta text-center" style={{ color: "var(--muted-foreground)" }}>
-                                {t(filteredRestaurants.length === 1 ? "app.wheel.count.one" : "app.wheel.count.other", { n: filteredRestaurants.length })}
-                                {closedCount > 0 && (
-                                  <>
-                                    {" · "}
-                                    <span className="inline-flex items-center gap-1">
-                                      <Clock3 size={12} className="flex-shrink-0" />
-                                      {t("app.wheel.closed", { n: closedCount })}
-                                    </span>
-                                  </>
-                                )}
-                                {closingSoonCount > 0 && (
-                                  <>
-                                    {" · "}
-                                    <span className="inline-flex items-center gap-1">
-                                      <Clock3 size={12} className="flex-shrink-0" />
-                                      {t("app.wheel.closingSoon", { n: closingSoonCount })}
-                                    </span>
-                                  </>
-                                )}
-                              </p>
-                            )}
-                          </div>
+                                </div>
+                              )}
+                              {/* A spent or empty Spin goes grey, not pale persimmon —
+                                  the same state override GuestWheel's Spin carries. */}
+                              <Button
+                                onClick={wheelSegments.length === 1 && !isSpinning ? handleGoThere : handleSpin}
+                                disabled={spinDisabled}
+                                className={cn("w-full", spinDisabled && "bg-none bg-muted text-muted-foreground")}
+                              >
+                                {isSpinning || createSpin.isPending
+                                  ? t("app.wheel.spinning")
+                                  : wheelSegments.length === 1
+                                    ? t("app.wheel.goThere")
+                                    : /* Always "Spin", even when it would replace
+                                         today's decision (2026-11, the owner): the
+                                         label is the product's one verb, and the
+                                         line above it says what it does. */
+                                      t("app.wheel.spin")}
+                              </Button>
+                            </div>
+
+                            <div className="w-full max-w-sm flex flex-col" style={goneStyle}>
+                              {/* The muted line under the stack: how many are on the
+                                  wheel, and why the count is lower than the list —
+                                  the closed count answers that, so it belongs here
+                                  rather than floating somewhere else on the tab. */}
+                              {wheelSegments.length === 0 ? (
+                                /* Name the constraint that is actually holding the
+                                   wheel, and put the undo for it right here — a
+                                   dead end with a disabled button is the one place
+                                   in this app a user cannot reason their way out
+                                   of, because none of the six causes is visible
+                                   from the wheel. `spinBlock` picks the cheapest
+                                   one to lift; the button below undoes exactly it. */
+                                <div
+                                  className="glass-chip flex flex-col gap-2.5 px-4 py-3 w-full"
+                                  style={{ color: "var(--ink-warm)" }}
+                                >
+                                  <span className="type-meta flex items-start gap-2">
+                                    <AlertTriangle
+                                      size={14}
+                                      className="flex-shrink-0 mt-0.5"
+                                      style={{ color: "var(--destructive)" }}
+                                    />
+                                    <span>{spinBlockMessage}</span>
+                                  </span>
+                                  {spinBlockAction && (
+                                    <Button size="md" onClick={spinBlockAction.run} className="self-start">
+                                      {spinBlockAction.label}
+                                    </Button>
+                                  )}
+                                </div>
+                              ) : (
+                                <p className="type-meta text-center" style={{ color: "var(--muted-foreground)" }}>
+                                  {t(filteredRestaurants.length === 1 ? "app.wheel.count.one" : "app.wheel.count.other", { n: filteredRestaurants.length })}
+                                  {closedCount > 0 && (
+                                    <>
+                                      {" · "}
+                                      <span className="inline-flex items-center gap-1">
+                                        <Clock3 size={12} className="flex-shrink-0" />
+                                        {t("app.wheel.closed", { n: closedCount })}
+                                      </span>
+                                    </>
+                                  )}
+                                  {closingSoonCount > 0 && (
+                                    <>
+                                      {" · "}
+                                      <span className="inline-flex items-center gap-1">
+                                        <Clock3 size={12} className="flex-shrink-0" />
+                                        {t("app.wheel.closingSoon", { n: closingSoonCount })}
+                                      </span>
+                                    </>
+                                  )}
+                                </p>
+                              )}
+                            </div>
+                          </>
                         )}
 
-                        {/* Excluded restaurants — collapsed by default to keep the wheel the focus */}
-                        {restaurants && restaurants.some((r) => r.isExcluded) && (
-                          <div
-                            className="w-full rounded-xl overflow-hidden"
-                            style={{
-                              background: "var(--card)",
-                              border: "1px solid var(--border)",
-                            }}
-                          >
-                            <button
-                              onClick={() => setShowExcluded((s) => !s)}
-                              className="w-full flex items-center justify-between gap-2 px-4 text-left transition-colors hover:bg-white/3"
-                              style={{ minHeight: 56 }}
-                            >
-                              <div className="type-eyebrow flex items-center gap-2" style={{ color: "var(--ink-warm)" }}>
-                                <Clock size={12} /> {t("app.excluded.title")}
-                                <Badge size="md">{restaurants.filter((r) => r.isExcluded).length}</Badge>
-                              </div>
-                              <ChevronDown
-                                size={14}
-                                className="text-muted-foreground transition-transform duration-200"
-                                style={{ transform: showExcluded ? "rotate(180deg)" : "none" }}
-                              />
-                            </button>
-                            {showExcluded && (
-                              <ul className="flex flex-col gap-1.5 px-4 pb-3 border-t border-border/30 pt-2.5">
-                                {restaurants.filter((r) => r.isExcluded).map((r) => (
-                                  <li key={r.id} className="flex items-center justify-between gap-2 type-meta">
-                                    <span className="truncate text-muted-foreground">{r.name}</span>
-                                    <span className="flex items-center gap-1.5 flex-shrink-0">
-                                      {r.excludedUntil && (
-                                        <span
-                                          className="px-2 py-0.5 rounded-full type-meta"
-                                          style={{
-                                            background: "oklch(from var(--destructive) l c h / 0.12)",
-                                            color: "var(--brand-text)",
-                                          }}
-                                        >
-                                          {t("app.excluded.backIn", { time: timeLeftLabel(t, new Date(r.excludedUntil)) ?? t("common.left.none") })}
-                                        </span>
-                                      )}
-                                      {/* 44px, not the row's own height: this is a
-                                          real tap target on a phone, and the app's
-                                          floor for one is 44 (failure mode 35). */}
-                                      <Button
-                                        onClick={() =>
-                                          selectedWheelId &&
-                                          reenableRestaurant.mutate({ wheelId: selectedWheelId, restaurantId: r.id })
-                                        }
-                                        disabled={reenableRestaurant.isPending}
-                                        aria-label={t("app.excluded.restoreAria", { name: r.name })}
-                                        variant="positive"
-                                        size="md"
-                                        className="gap-1.5 px-3"
-                                      >
-                                        <RefreshCw size={11} /> {t("app.excluded.now")}
-                                      </Button>
-                                    </span>
-                                  </li>
-                                ))}
-                              </ul>
-                            )}
+                      </div>
+                    )}
+
+                    {/* Settings shortcut — same dialog as the sidebar's kebab menu
+                        (registerSettingsOpener), just faster once you're already
+                        on the wheel. Open to members too, same as that menu item:
+                        the dialog itself is read-only for them.
+                        xl only: below it the wheel-picker row carries both this
+                        gear and the filter (WheelSelector.tsx), and a second
+                        gear 160px under the first is just a duplicate. */}
+                    {selectedWheelId && (
+                      <div className="hidden xl:flex w-full justify-end items-center gap-2 -mb-2 md:col-start-2" style={recedeStyle}>
+                        {/* Filter, xl and up only. Below xl it already sits in
+                            the wheel-picker row; at xl that row collapses to the
+                            rail and takes the only filter button in the app with
+                            it, which left every wide-screen user — and anyone on
+                            a wheel they had joined rather than created, since
+                            that is who noticed — with no way to reach the
+                            filters at all. This is a second TRIGGER, not a
+                            second FilterBar: one sheet, two buttons. */}
+                        {canFilter && (
+                          <FilterTrigger
+                            activeCount={filterActiveCount}
+                            onClick={() => setShowFilters(true)}
+                          />
+                        )}
+                        <button
+                          onClick={() => settingsOpenerRef.current?.(selectedWheelId)}
+                          aria-label={t("app.settings.aria")}
+                          title={isOwner ? t("app.settings.title") : t("app.settings.viewOnly")}
+                          className="flex items-center justify-center h-11 w-11 rounded-full text-muted-foreground hover:text-foreground hover:bg-white/10 transition-colors active:scale-90"
+                        >
+                          <Settings size={16} />
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Who's here and today's votes: two collapsed headers that
+                        read as one block, so the column's gap does not open up
+                        between them. */}
+                    {isShared && (
+                      <div className={cn("w-full flex flex-col md:col-start-2", goneOnPhone)} style={recedeStyle}>
+                        {wheelData && (
+                          <WheelMembers
+                            ownerId={wheelData.ownerId}
+                            owner={wheelData.owner}
+                            members={realtimeQuery.data?.members ?? wheelData.members}
+                            currentUserId={user.id}
+                            presentUserIds={presentUserIds}
+                            collapsible
+                          />
+                        )}
+                        <RoundPanel
+                          restaurants={roundCandidates.map((r) => ({ id: r.id, name: r.name, tagIds: r.tags.map((tag) => tag.id) }))}
+                          tags={(tags ?? []).map((t) => ({ id: t.id, name: t.name, color: t.color, category: t.category }))}
+                          session={session}
+                          currentUserId={user.id}
+                          people={[
+                            ...(wheelData?.owner ? [{ userId: wheelData.owner.id, name: wheelData.owner.name, email: wheelData.owner.email }] : []),
+                            ...(realtimeQuery.data?.members ?? wheelData?.members ?? []),
+                          ]}
+                          onAddCuisines={() => setActiveTab("restaurants")}
+                          onVote={roundMarks.vote}
+                          onVeto={roundMarks.veto}
+                          myDietary={myDietary}
+                          onToggleDietary={toggleMyDietary}
+                          onClear={roundMarks.clear}
+                          collapsible
+                        />
+                      </div>
+                    )}
+
+                    {/* Excluded restaurants — collapsed by default to keep the wheel the focus */}
+                    {restaurants && restaurants.some((r) => r.isExcluded) && (
+                      <div
+                        className={cn("w-full rounded-xl overflow-hidden md:col-start-2", goneOnPhone)}
+                        style={{
+                          background: "var(--card)",
+                          border: "1px solid var(--border)",
+                          ...recedeStyle,
+                        }}
+                      >
+                        <button
+                          onClick={() => setShowExcluded((s) => !s)}
+                          className="w-full flex items-center justify-between gap-2 px-4 text-left transition-colors hover:bg-white/3"
+                          style={{ minHeight: 56 }}
+                        >
+                          <div className="type-eyebrow flex items-center gap-2" style={{ color: "var(--ink-warm)" }}>
+                            <Clock size={12} /> {t("app.excluded.title")}
+                            <Badge size="md">{restaurants.filter((r) => r.isExcluded).length}</Badge>
                           </div>
+                          <ChevronDown
+                            size={14}
+                            className="text-muted-foreground transition-transform duration-200"
+                            style={{ transform: showExcluded ? "rotate(180deg)" : "none" }}
+                          />
+                        </button>
+                        {showExcluded && (
+                          <ul className="flex flex-col gap-1.5 px-4 pb-3 border-t border-border/30 pt-2.5">
+                            {restaurants.filter((r) => r.isExcluded).map((r) => (
+                              <li key={r.id} className="flex items-center justify-between gap-2 type-meta">
+                                <span className="truncate text-muted-foreground">{r.name}</span>
+                                <span className="flex items-center gap-1.5 flex-shrink-0">
+                                  {r.excludedUntil && (
+                                    <span
+                                      className="px-2 py-0.5 rounded-full type-meta"
+                                      style={{
+                                        background: "oklch(from var(--destructive) l c h / 0.12)",
+                                        color: "var(--brand-text)",
+                                      }}
+                                    >
+                                      {t("app.excluded.backIn", { time: timeLeftLabel(t, new Date(r.excludedUntil)) ?? t("common.left.none") })}
+                                    </span>
+                                  )}
+                                  {/* 44px, not the row's own height: this is a
+                                      real tap target on a phone, and the app's
+                                      floor for one is 44 (failure mode 35). */}
+                                  <Button
+                                    onClick={() =>
+                                      selectedWheelId &&
+                                      reenableRestaurant.mutate({ wheelId: selectedWheelId, restaurantId: r.id })
+                                    }
+                                    disabled={reenableRestaurant.isPending}
+                                    aria-label={t("app.excluded.restoreAria", { name: r.name })}
+                                    variant="positive"
+                                    size="md"
+                                    className="gap-1.5 px-3"
+                                  >
+                                    <RefreshCw size={11} /> {t("app.excluded.now")}
+                                  </Button>
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
                         )}
                       </div>
                     )}
@@ -1895,6 +2092,7 @@ export default function WheelApp() {
         return (
           <WinnerSurface
             name={spinResult.label}
+            restaurantId={spinResult.id}
             isClosingSoon={win?.openStatus === "closing_soon"}
             closingSoonMinutes={win?.minutesUntilClose ?? null}
             meta={
@@ -1905,17 +2103,16 @@ export default function WheelApp() {
                 </span>
               ) : null
             }
-            onAccept={handleAccept}
-            acceptLabel={t(isShared ? "wheel.result.tellTeam" : "wheel.result.soundsGood")}
+            onAccept={() => void handleAccept()}
+            acceptLabel={t(isShared ? "wheel.share.toGroup" : "wheel.result.soundsGood")}
+            acceptIcon={isShared ? <Send size={17} /> : undefined}
+            acceptPending={sharing}
             readOnly={!!replay}
             eyebrow={replay ? t("app.realtime.theirPick", { name: replay.by }) : undefined}
             onRespin={handleReSpin}
             respinDisabled={wheelSegments.length === 0}
-            onDirections={() => openDirections(spinResult)}
-            onDismiss={() => {
-              setShowResult(false);
-              setReplay(null);
-            }}
+            onDirections={() => openDirections(spinResult.label, win?.mapUrl)}
+            onDismiss={closeResult}
           >
             {!replay && isEarlySpin && wheelData && wheelData.exclusionDays > 0 && (
               <div className="glass-chip flex items-start gap-2.5 px-4 py-3 w-full text-left">

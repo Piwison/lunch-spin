@@ -1,6 +1,7 @@
 import { Star } from "lucide-react";
 import { useState } from "react";
 import { useLang } from "@/i18n";
+import { cn } from "@/lib/utils";
 
 type StarRatingProps = {
   /** Current rating; may be fractional for a read-only average. Null = unrated. */
@@ -9,6 +10,9 @@ type StarRatingProps = {
   onChange?: (stars: number) => void;
   size?: number;
   disabled?: boolean;
+  /** Give each star the app's 44px tap target, for a rating that stands on its
+   *  own rather than inside a dense row. */
+  roomy?: boolean;
 };
 
 /**
@@ -16,14 +20,14 @@ type StarRatingProps = {
  * read-only display that rounds a fractional average to the nearest star.
  * Stars use the warm --star token so they read in light and dark.
  */
-export function StarRating({ value, onChange, size = 24, disabled = false }: StarRatingProps) {
+export function StarRating({ value, onChange, size = 24, disabled = false, roomy = false }: StarRatingProps) {
   const { t } = useLang();
   const [hover, setHover] = useState<number | null>(null);
   const readOnly = !onChange || disabled;
   const shown = hover ?? Math.round(value ?? 0);
 
   return (
-    <div className="inline-flex items-center gap-1" role={readOnly ? undefined : "radiogroup"} aria-label={readOnly ? undefined : t("common.rating.label")}>
+    <div className={cn("inline-flex items-center", !roomy && "gap-1")} role={readOnly ? undefined : "radiogroup"} aria-label={readOnly ? undefined : t("common.rating.label")}>
       {[1, 2, 3, 4, 5].map((n) => {
         const on = n <= shown;
         const glyph = (
@@ -33,7 +37,11 @@ export function StarRating({ value, onChange, size = 24, disabled = false }: Sta
           />
         );
         if (readOnly) {
-          return <span key={n} aria-hidden="true">{glyph}</span>;
+          return (
+            <span key={n} aria-hidden="true" className={cn(roomy && "size-(--control-md) inline-flex items-center justify-center")}>
+              {glyph}
+            </span>
+          );
         }
         return (
           <button
@@ -47,7 +55,10 @@ export function StarRating({ value, onChange, size = 24, disabled = false }: Sta
             onMouseLeave={() => setHover(null)}
             onFocus={() => setHover(n)}
             onBlur={() => setHover(null)}
-            className="rounded transition-transform duration-100 hover:scale-110 active:scale-90"
+            className={cn(
+              "rounded transition-transform duration-100 hover:scale-110 active:scale-90",
+              roomy && "size-(--control-md) inline-flex items-center justify-center",
+            )}
           >
             {glyph}
           </button>

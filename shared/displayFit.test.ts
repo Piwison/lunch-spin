@@ -82,7 +82,7 @@ describe("fitDisplayName", () => {
 
   it("keeps a six-character name at full size across two lines", () => {
     // floor(342 / 68) = 5 per line, so 6 characters need two lines but no shrink.
-    expect(fitDisplayName("千壽司旗艦店", W)).toEqual({ fontPx: 68, lines: 2 });
+    expect(fitDisplayName("千壽司旗艦店", W)).toMatchObject({ fontPx: 68, lines: 2 });
   });
 
   it("bottoms out at the smallest size rather than returning nothing", () => {
@@ -103,12 +103,40 @@ describe("fitDisplayName", () => {
     expect(fit.lines).toBe(1);
   });
 
+  it("never goes above a surface's own ceiling", () => {
+    expect(fitDisplayName("鼎泰豐", W, 50).fontPx).toBe(50);
+    expect(fitDisplayName("鼎泰豐", 0, 50).fontPx).toBe(50);
+    expect(fitDisplayName("台".repeat(20), W, 50).fontPx).toBeLessThan(50);
+  });
+
   it("is stable for an empty or whitespace name", () => {
-    expect(fitDisplayName("", W)).toEqual({ fontPx: DISPLAY_SIZES[0], lines: 1 });
+    expect(fitDisplayName("", W)).toEqual({ fontPx: DISPLAY_SIZES[0], lines: 1, keepWords: false });
     expect(fitDisplayName("   ", W).lines).toBe(1);
   });
 
   it("falls back to the largest size when the container has not measured yet", () => {
     expect(fitDisplayName("千壽司旗艦店", 0).fontPx).toBe(DISPLAY_SIZES[0]);
+  });
+});
+
+describe("fitDisplayName — breaking at the name's own spaces", () => {
+  const W = 342;
+
+  it("keeps the words whole when each fits a line", () => {
+    // Balanced on characters alone this read 八方雲／集 內湖店.
+    expect(fitDisplayName("八方雲集 內湖店", W).keepWords).toBe(true);
+    expect(fitDisplayName("Sushi Spot", W).keepWords).toBe(true);
+  });
+
+  it("lets a name with no space, or one word too long for a line, break anywhere", () => {
+    expect(fitDisplayName("千壽司旗艦店", W).keepWords).toBe(false);
+    expect(fitDisplayName("千壽司旗艦店 內湖", W).keepWords).toBe(false);
+  });
+
+  it("does not keep words when that would take a third line", () => {
+    // 4 + 4 + 4 at 58px (5 a line): character by character it is two lines and
+    // a bit; word by word it is three.
+    const fit = fitDisplayName("八方雲集 內湖門市 二樓店面", W);
+    expect(fit.keepWords).toBe(false);
   });
 });

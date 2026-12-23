@@ -966,6 +966,20 @@ export async function acceptSpin(
   return { restaurantId: row.restaurantId, isShared };
 }
 
+/** Let go of an announced decision because its own author is spinning for
+ *  another one (shared/todaysAnswer.ts `replacesMine`). Un-accepted, it stops
+ *  being pinned and the last-spin-of-the-day rule does the rest: the old place
+ *  sits out until midnight and is not counted as a lunch. Scoped to the author,
+ *  like acceptSpin, so a spin can never retire a teammate's decision. */
+export async function releaseAcceptedSpin(spinId: number, wheelId: number, userId: number): Promise<void> {
+  const db = await getDb();
+  if (!db) throw new Error("DB unavailable");
+  await db
+    .update(spinHistory)
+    .set({ accepted: false })
+    .where(and(eq(spinHistory.id, spinId), eq(spinHistory.wheelId, wheelId), eq(spinHistory.spunBy, userId)));
+}
+
 // Recent notifications for wheels this user belongs to, excluding ones they
 // triggered themselves. `unread` is computed against the user's read high-water
 // mark. Newest first, capped so the bell panel stays a short list.
@@ -1076,7 +1090,7 @@ export async function getActivePresence(wheelId: number, cutoff: Date) {
 /** Make sure this person's mark is ON (placed now), without the toggle's risk
  *  of taking it back — for one-tap actions like "vote for it today" from
  *  History, where a second tap must not withdraw the vote. */
-export async function placeRoundMark(wheelId: number, kind: MarkKind, refId: number, userId: number): Promise<void> {
+async function placeRoundMark(wheelId: number, kind: MarkKind, refId: number, userId: number): Promise<void> {
   const db = await getDb();
   if (!db) return;
   const now = new Date();
@@ -1086,13 +1100,29 @@ export async function placeRoundMark(wheelId: number, kind: MarkKind, refId: num
     .onDuplicateKeyUpdate({ set: { createdAt: now } });
 }
 
+/** Take one person's vote or veto back. Nothing to take back is not an error. */
+async function removeRoundMark(wheelId: number, kind: MarkKind, refId: number, userId: number): Promise<void> {
+  const db = await getDb();
+  if (!db) return;
+  await db
+    .delete(roundMarks)
+    .where(
+      and(
+        eq(roundMarks.wheelId, wheelId),
+        eq(roundMarks.kind, kind),
+        eq(roundMarks.refId, refId),
+        eq(roundMarks.userId, userId),
+      ),
+    );
+}
+
 /**
  * Toggle one vote or veto. A mark only counts on the Taipei day it was made
  * (shared/realtimeState `isActiveMark`), so a row found from an EARLIER day is
  * not "on": it is re-marked for today (createdAt → now), not deleted. Deleting
  * it would make "Not today" look like it did nothing.
  */
-export async function toggleRoundMark(wheelId: number, kind: MarkKind, refId: number, userId: number): Promise<void> {
+async function toggleRoundMark(wheelId: number, kind: MarkKind, refId: number, userId: number): Promise<void> {
   const db = await getDb();
   if (!db) return;
   const where = and(
@@ -1113,6 +1143,14 @@ export async function toggleRoundMark(wheelId: number, kind: MarkKind, refId: nu
       .values({ wheelId, kind, refId, userId, createdAt: now })
       .onDuplicateKeyUpdate({ set: { createdAt: now } });
   }
+}
+
+/** Put one person's mark on a place on or off. `on` left out: the other way
+ *  round from what it is now (pages loaded before `on` existed). */
+export async function setRoundMark(wheelId: number, kind: MarkKind, refId: number, userId: number, on?: boolean): Promise<void> {
+  if (on === undefined) return toggleRoundMark(wheelId, kind, refId, userId);
+  if (on) return placeRoundMark(wheelId, kind, refId, userId);
+  return removeRoundMark(wheelId, kind, refId, userId);
 }
 
 /** A wheel's votes and vetoes from the last 48 hours — enough to cover "today"

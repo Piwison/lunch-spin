@@ -40,8 +40,7 @@ import {
   getUserDietary,
   pingPresence,
   setUserDietary,
-  toggleRoundMark,
-  placeRoundMark,
+  setRoundMark,
 } from "./db";
 import {
   addRestaurant,
@@ -51,6 +50,7 @@ import {
   createWheel,
   deleteRestaurant,
   acceptSpin,
+  releaseAcceptedSpin,
   deleteUserAccount,
   deleteWheel,
   leaveWheel,
@@ -319,7 +319,7 @@ export const appRouter = router({
         // user is a member of.
         const user = ctx.user;
         if (!user) {
-          return { user: null, wheels: [], wheelId: null, wheel: null, restaurants: [], tags: [], ratings: [] };
+          return { user: null, wheels: [], wheelId: null, wheel: null, restaurants: [], tags: [], ratings: [], today: [] };
         }
         // The wheel list and the wheel itself used to be two SEQUENTIAL reads,
         // because picking the target needs the list. But the target is
@@ -342,7 +342,7 @@ export const appRouter = router({
         );
 
         if (wheelId == null) {
-          return { user, wheels, wheelId: null, wheel: null, restaurants: [], tags: [], ratings: [] };
+          return { user, wheels, wheelId: null, wheel: null, restaurants: [], tags: [], ratings: [], today: [] };
         }
 
         // Only reuse the speculative row when it is the wheel we actually
@@ -350,20 +350,21 @@ export const appRouter = router({
         // we fall back to the ordinary read.
         const wheel = wheelId === guessedWheelId ? guessedWheel : await getWheelById(wheelId);
         if (!wheel) {
-          return { user, wheels, wheelId, wheel: null, restaurants: [], tags: [], ratings: [] };
+          return { user, wheels, wheelId, wheel: null, restaurants: [], tags: [], ratings: [], today: [] };
         }
 
-        // All six reads are independent once we have the wheel — run them together
+        // All seven reads are independent once we have the wheel — run them together
         // rather than paying a serial DB round trip each.
-        const [members, owner, rests, tagRows, ratingRows, exclusions] = await Promise.all([
+        const now = new Date();
+        const [members, owner, rests, tagRows, ratingRows, exclusions, todayRows] = await Promise.all([
           getWheelMembers(wheelId),
           getUserById(wheel.ownerId),
           getRestaurantsByWheel(wheelId),
           getTagsForWheel(wheelId),
           getWheelRatingRows(wheelId),
           getExclusions(wheelId, wheel.exclusionDays),
+          getSpinsSince(wheelId, startOfTaipeiDay(now)),
         ]);
-        const now = new Date();
         // Same shape as restaurants.list — the client seeds that cache with it.
         const restaurants = rests.map((r) => ({
           ...r,
@@ -380,6 +381,10 @@ export const appRouter = router({
           restaurants,
           tags: tagRows,
           ratings: summarizeRatings(ratingRows, user.id),
+          // Whether lunch is already decided decides what the Wheel tab IS, so it
+          // has to arrive with the entry payload — a second request would show a
+          // wheel asking to be spun and then take it away.
+          today: todayView(todayRows, now, user.id).today,
         };
       }),
 
@@ -1300,7 +1305,14 @@ export const appRouter = router({
     // caller's wheel (after their tag filter); the server re-validates them
     // against the wheel and the live exclusion window before choosing.
     create: protectedProcedure
-      .input(z.object({ wheelId: z.number(), candidateIds: z.array(z.number()).min(1) }))
+      .input(
+        z.object({
+          wheelId: z.number(),
+          candidateIds: z.array(z.number()).min(1),
+          // The caller's own announced decision this spin takes the place of.
+          replacesSpinId: z.number().optional(),
+        }),
+      )
       .mutation(async ({ ctx, input }) => {
         // Three waves, not ten serial hops. Every `await` here is a round trip to
         // a TiDB Serverless cluster from a Vercel function, and this is the one
@@ -1433,6 +1445,9 @@ export const appRouter = router({
         const [id] = await Promise.all([
           recordSpin(input.wheelId, restaurantId, ctx.user.id),
           clearRoundVotes(input.wheelId),
+          input.replacesSpinId == null
+            ? undefined
+            : releaseAcceptedSpin(input.replacesSpinId, input.wheelId, ctx.user.id),
         ]);
         return { id, restaurantId };
       }),
@@ -1533,24 +1548,26 @@ export const appRouter = router({
   // ─── Session (vetoes & votes) ─────────────────────────────────────────────────
 
   session: router({
+    // `on` says what the person asked for — this mark on, or off — rather than
+    // "the other way round from whatever you have". The panel answers a tap
+    // before the server does, so a toggle would turn a retry, or a mark already
+    // changed on their other phone, into the opposite of what they are looking
+    // at. Left out only by a page loaded before `on` existed: those toggle.
     veto: protectedProcedure
-      .input(z.object({ wheelId: z.number(), restaurantId: z.number() }))
+      .input(z.object({ wheelId: z.number(), restaurantId: z.number(), on: z.boolean().optional() }))
       .mutation(async ({ ctx, input }) => {
         const isMember = await isWheelMember(input.wheelId, ctx.user.id);
         if (!isMember) throw new TRPCError({ code: "FORBIDDEN" });
-        await toggleRoundMark(input.wheelId, "veto", input.restaurantId, ctx.user.id);
+        await setRoundMark(input.wheelId, "veto", input.restaurantId, ctx.user.id, input.on);
         return { success: true };
       }),
 
     vote: protectedProcedure
-      // `on: true` only ever adds the vote (History's "due for a comeback"); the
-      // round panel omits it and toggles.
-      .input(z.object({ wheelId: z.number(), restaurantId: z.number(), on: z.literal(true).optional() }))
+      .input(z.object({ wheelId: z.number(), restaurantId: z.number(), on: z.boolean().optional() }))
       .mutation(async ({ ctx, input }) => {
         const isMember = await isWheelMember(input.wheelId, ctx.user.id);
         if (!isMember) throw new TRPCError({ code: "FORBIDDEN" });
-        if (input.on) await placeRoundMark(input.wheelId, "vote", input.restaurantId, ctx.user.id);
-        else await toggleRoundMark(input.wheelId, "vote", input.restaurantId, ctx.user.id);
+        await setRoundMark(input.wheelId, "vote", input.restaurantId, ctx.user.id, input.on);
         return { success: true };
       }),
 

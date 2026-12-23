@@ -1,6 +1,6 @@
 import { RotateCcw, Salad, ChevronDown } from "lucide-react";
-import { useState } from "react";
-import { excludedDietaryTagIds, voteCounts, type SessionState } from "@shared/session";
+import { useEffect, useRef, useState } from "react";
+import { excludedDietaryTagIds, leadingPlaces, roundOrder, voteCounts, type SessionState } from "@shared/session";
 import { useLang } from "@/i18n";
 import { tagLabel } from "@/lib/tagLabel";
 import { initials } from "@/lib/initials";
@@ -38,8 +38,10 @@ interface RoundPanelProps {
   people: RoundPerson[];
   /** The viewer's own standing "I don't eat" tags (user_dietary). */
   myDietary: number[];
-  onVote: (restaurantId: number) => void;
-  onVeto: (restaurantId: number) => void;
+  /** `on` is what the tap asks for, not a toggle: the panel may be ahead of the
+   *  server. */
+  onVote: (restaurantId: number, on: boolean) => void;
+  onVeto: (restaurantId: number, on: boolean) => void;
   /** Add or remove a tag from the viewer's own "I don't eat". */
   onToggleDietary: (tagId: number) => void;
   /** Clears today's votes and vetoes — never anyone's "I don't eat". */
@@ -48,6 +50,29 @@ interface RoundPanelProps {
   onAddCuisines?: () => void;
   /** When true, the body collapses behind its header (collapsed by default). */
   collapsible?: boolean;
+}
+
+/** One person's initials on a place. Pops in when the mark lands while you are
+ *  looking — yours or a teammate's — and is simply there when the panel opens. */
+function Monogram({ letters, arriving }: { letters: string; arriving: boolean }) {
+  const [pop] = useState(arriving);
+  return (
+    <span
+      className={`inline-flex items-center justify-center rounded-full ${pop ? "mark-pop" : ""}`}
+      style={{
+        minWidth: 22,
+        height: 22,
+        padding: "0 6px",
+        background: "oklch(from var(--ink-warm) l c h / 0.08)",
+        color: "var(--ink-warm)",
+        fontSize: 11,
+        fontWeight: 600,
+        letterSpacing: "0.02em",
+      }}
+    >
+      {letters}
+    </span>
+  );
 }
 
 /**
@@ -76,6 +101,13 @@ export default function RoundPanel({
 }: RoundPanelProps) {
   const { t } = useLang();
   const [open, setOpen] = useState(false);
+  const showBody = !collapsible || open;
+  /** The order on screen, kept for as long as the list is (roundOrder). */
+  const [held, setHeld] = useState<number[]>([]);
+  const settled = useRef(false);
+  useEffect(() => {
+    settled.current = showBody;
+  }, [showBody]);
   if (restaurants.length === 0) return null;
 
   const who = new Map(people.map((p) => [p.userId, p]));
@@ -118,22 +150,43 @@ export default function RoundPanel({
     }))
     .filter((m) => m.names.length > 0);
 
-  // Most-voted first, then alphabetical, so the group's lean is visible at a glance.
-  const ordered = [...restaurants].sort((a, b) => {
-    const va = counts.get(a.id) ?? 0;
-    const vb = counts.get(b.id) ?? 0;
-    if (vb !== va) return vb - va;
-    return a.name.localeCompare(b.name);
-  });
+  // Most-voted first when the panel opens, and then left alone. It used to
+  // re-sort on every vote, so tapping "want it" low in the list threw that row
+  // up the page and put a different place under the finger. Who is ahead is said
+  // in words above the list instead.
+  const order = roundOrder(restaurants, counts, held);
+  if (showBody && (order.length !== held.length || order.some((id, i) => id !== held[i]))) setHeld(order);
+  const byId = new Map(restaurants.map((r) => [r.id, r]));
+  const ordered = order.map((id) => byId.get(id)!);
 
-  const showBody = !collapsible || open;
+  const inPlay = restaurants.filter((r) => !vetoersOf.has(r.id) && !r.tagIds.some((id) => avoidedTags.has(id)));
+  const lead = leadingPlaces(counts, inPlay.map((r) => r.id));
+
+  const marksBy = (userIds: number[], label: "wheel.round.wantBy" | "wheel.round.vetoBy") => {
+    const names = userIds.map(fullName).join(t("wheel.round.listSep"));
+    return (
+      <span className="inline-flex items-center gap-1 flex-wrap" title={names}>
+        <span className="sr-only">{t(label, { names })}</span>
+        <span aria-hidden="true">{t(label, { names: "" }).trim()}</span>
+        {userIds.map((id) => (
+          <span key={id} aria-hidden="true" className="inline-flex">
+            <Monogram letters={monogram(id)} arriving={settled.current} />
+          </span>
+        ))}
+      </span>
+    );
+  };
 
   return (
     <div className="w-full max-w-2xl flex flex-col gap-2">
       <div className="flex items-center justify-between">
         <button
           type="button"
-          onClick={() => collapsible && setOpen((o) => !o)}
+          onClick={() => {
+            if (!collapsible) return;
+            setOpen((o) => !o);
+            setHeld([]);
+          }}
           aria-expanded={collapsible ? open : undefined}
           className={`flex items-center gap-1.5 min-h-11 ${collapsible ? "cursor-pointer" : "cursor-default"}`}
         >
@@ -197,6 +250,24 @@ export default function RoundPanel({
 
       {showBody && (
         <div className="flex flex-col gap-1.5">
+          {/* Always one line, votes or none, so the first vote does not push the
+              list down under the finger that cast it. */}
+          <p className="type-meta flex items-baseline justify-between gap-3" style={{ color: "var(--body)" }}>
+            {lead ? (
+              <>
+                <span className="truncate">
+                  {lead.ids.length === 1
+                    ? t("wheel.round.lead", { name: byId.get(lead.ids[0]!)!.name })
+                    : t("wheel.round.tied", { n: lead.ids.length })}
+                </span>
+                <span key={lead.votes} className="onb-roll flex-shrink-0 tabular-nums font-semibold" style={{ color: "var(--ink-warm)" }}>
+                  {t(lead.votes === 1 ? "wheel.round.votes.one" : "wheel.round.votes.other", { n: lead.votes })}
+                </span>
+              </>
+            ) : (
+              t("wheel.round.noVotes")
+            )}
+          </p>
           {ordered.map((r) => {
             const voters = votersOf.get(r.id) ?? [];
             const vetoers = vetoersOf.get(r.id) ?? [];
@@ -232,32 +303,23 @@ export default function RoundPanel({
                     </p>
                   )}
                   {(voters.length > 0 || vetoers.length > 0) && (
-                    <p className="type-meta" style={{ color: "var(--body)" }}>
-                      {voters.length > 0 && (
-                        <span title={voters.map(fullName).join(t("wheel.round.listSep"))}>
-                          {t("wheel.round.wantBy", { names: voters.map(monogram).join(" ") })}
-                        </span>
-                      )}
-                      {voters.length > 0 && vetoers.length > 0 && " · "}
-                      {vetoers.length > 0 && (
-                        <span title={vetoers.map(fullName).join(t("wheel.round.listSep"))}>
-                          {t("wheel.round.vetoBy", { names: vetoers.map(monogram).join(" ") })}
-                        </span>
-                      )}
+                    <p className="type-meta flex items-center gap-x-3 gap-y-1 flex-wrap" style={{ color: "var(--body)" }}>
+                      {voters.length > 0 && marksBy(voters, "wheel.round.wantBy")}
+                      {vetoers.length > 0 && marksBy(vetoers, "wheel.round.vetoBy")}
                     </p>
                   )}
                 </div>
                 <Chip
                   pressed={iVoted}
                   disabled={isOff}
-                  onClick={() => onVote(r.id)}
+                  onClick={() => onVote(r.id, !iVoted)}
                   aria-label={t(iVoted ? "wheel.round.removeVote" : "wheel.round.vote", { name: r.name })}
                 >
                   {t("wheel.round.want")}
                 </Chip>
                 <Chip
                   pressed={iVetoed}
-                  onClick={() => onVeto(r.id)}
+                  onClick={() => onVeto(r.id, !iVetoed)}
                   aria-label={t(iVetoed ? "wheel.round.undoVeto" : "wheel.round.veto", { name: r.name })}
                 >
                   {t("wheel.round.notToday")}

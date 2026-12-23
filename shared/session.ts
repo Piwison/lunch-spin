@@ -68,6 +68,68 @@ export function voteCounts(state: SessionState): Map<number, number> {
   return new Map(state.votes.filter((m) => m.userIds.length > 0).map((m) => [m.restaurantId, m.userIds.length]));
 }
 
+/** Something the viewer did to the round that the server has not answered yet. */
+export type RoundOp =
+  | { type: "mark"; kind: "vote" | "veto"; restaurantId: number; on: boolean }
+  | { type: "clear" };
+
+function withMark(marks: SessionMarks[], restaurantId: number, userId: number, on: boolean): SessionMarks[] {
+  const current = marks.find((m) => m.restaurantId === restaurantId);
+  if ((current?.userIds.includes(userId) ?? false) === on) return marks;
+  if (!current) return [...marks, { restaurantId, userIds: [userId] }];
+  const userIds = on ? [...current.userIds, userId] : current.userIds.filter((id) => id !== userId);
+  return marks.map((m) => (m === current ? { restaurantId, userIds } : m));
+}
+
+/**
+ * The round as the viewer has left it: the server's state with their unanswered
+ * taps laid over it, in the order they were made. An overlay rather than a write
+ * into the cached state, because the round is polled — a poll that left before
+ * the tap and lands after it would put the old state back under their finger.
+ * Laying an op over a state that already has it changes nothing, so it does not
+ * matter which of the two arrives first.
+ */
+export function applyRoundOps(state: SessionState, userId: number, ops: readonly RoundOp[]): SessionState {
+  let next = state;
+  for (const op of ops) {
+    if (op.type === "clear") next = { ...next, votes: [], vetoes: [] };
+    else if (op.kind === "vote") next = { ...next, votes: withMark(next.votes, op.restaurantId, userId, op.on) };
+    else next = { ...next, vetoes: withMark(next.vetoes, op.restaurantId, userId, op.on) };
+  }
+  return next;
+}
+
+/**
+ * The order the round lists places in: most votes first, then by name — decided
+ * once, when a place first appears. `previous` is the order already on screen
+ * and it is kept, so a vote never moves the row out from under the finger that
+ * cast it, and a teammate's vote never moves the one you are about to tap.
+ */
+export function roundOrder(
+  places: readonly { id: number; name: string }[],
+  votes: ReadonlyMap<number, number>,
+  previous: readonly number[],
+): number[] {
+  const here = new Set(places.map((p) => p.id));
+  const kept = previous.filter((id) => here.has(id));
+  const known = new Set(kept);
+  const added = places
+    .filter((p) => !known.has(p.id))
+    .sort((a, b) => (votes.get(b.id) ?? 0) - (votes.get(a.id) ?? 0) || a.name.localeCompare(b.name));
+  return [...kept, ...added.map((p) => p.id)];
+}
+
+/** Who is ahead among the places still on the wheel, ties included. Null until
+ *  one of them has a vote. */
+export function leadingPlaces(
+  votes: ReadonlyMap<number, number>,
+  inPlay: readonly number[],
+): { ids: number[]; votes: number } | null {
+  const most = Math.max(0, ...inPlay.map((id) => votes.get(id) ?? 0));
+  if (most === 0) return null;
+  return { ids: inPlay.filter((id) => votes.get(id) === most), votes: most };
+}
+
 /** Drop vetoed restaurants from a candidate list. */
 export function applyVetoes(candidateIds: number[], vetoed: Iterable<number>): number[] {
   const set = new Set(vetoed);
