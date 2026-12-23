@@ -271,6 +271,8 @@ export default function SpinWheel({
    * md the token is 0 because there is no dock (see index.css).
    */
   const [zoomRun, setZoomRun] = useState(0);
+  /** From the frame's top to the bottom of the page: where the zoomed disc ends. */
+  const [toPageEnd, setToPageEnd] = useState(0);
 
   useLayoutEffect(() => {
     const el = frameRef.current;
@@ -283,8 +285,9 @@ export default function SpinWheel({
       document.body.appendChild(probe);
       const dockPx = probe.offsetHeight;
       probe.remove();
-      const pointerLine = el.getBoundingClientRect().top + ZOOM_POINTER_Y;
-      setZoomRun(window.innerHeight - dockPx - ZOOM_CENTRE_INSET - pointerLine);
+      const { top } = el.getBoundingClientRect();
+      setZoomRun(window.innerHeight - dockPx - ZOOM_CENTRE_INSET - (top + ZOOM_POINTER_Y));
+      setToPageEnd(window.innerHeight - top);
     };
     measure();
     const ro = new ResizeObserver(measure);
@@ -493,6 +496,12 @@ export default function SpinWheel({
             decayMs = plan.decayMs;
           }
           planned = true;
+          // The names turn the right way up for where the disc will STOP, now,
+          // while it is at full speed and nobody can read them. Left to the
+          // landing, they were laid out for wherever the LAST spin had stopped:
+          // measured over the final 0.4s, anything from none of the frames to
+          // all of them had a name upside down, which then snapped over.
+          setRestRotation(normalizeDeg(targetAngle));
         }
         if (planned && next >= decayStartAngle) {
           // Hand over mid-frame: the time spent past the start belongs to the
@@ -534,6 +543,7 @@ export default function SpinWheel({
         decayStartAngle = angleRef.current;
         targetAngle = landingRotationDeg({ fromDeg: decayStartAngle, targetIndex, count, pointerDeg: POINTER_DEG, minTurns: 0 });
         decayFrom = now;
+        setRestRotation(normalizeDeg(targetAngle));
       }
       const p = Math.min((now - decayFrom) / SPIN_TIMELINE.reducedMs, 1);
       applyRotation(decayStartAngle + (targetAngle - decayStartAngle) * EASE_STANDARD(p));
@@ -713,6 +723,13 @@ export default function SpinWheel({
         // here; the only thing that should cut it is the viewport, and the page
         // column's own overflow-x-clip does that horizontally.
         overflow: "visible",
+        // …except at the bottom of the page. iOS 26 shows a strip of page behind
+        // its floating toolbar, and nothing fixed can cover it, so the disc ran
+        // on there below the fade and stopped dead at the browser's own edge.
+        clipPath:
+          zoomed && !reducedMotion && toPageEnd > discPx
+            ? `inset(-100vh -100vw ${Math.round(discPx - toPageEnd)}px)`
+            : undefined,
         // No mask either. It existed to feather the hard edge the clip left on
         // the receded disc — but a mask clips to its own element's box, so with
         // the disc overflowing the frame it simply put the rectangle back, one
@@ -747,6 +764,20 @@ export default function SpinWheel({
               willChange: active ? "transform" : undefined,
             }}
           >
+            {/* The shadow has its own layer because it must not turn. On the
+                disc itself its offset went round with --rot: to the right at
+                rest, and straight up after a landing — a grey slab above the
+                wheel, cut off by the row over it. Gone while the camera is in:
+                there the disc is the page, not an object lying on it. */}
+            <div
+              aria-hidden="true"
+              className="absolute inset-0 rounded-full"
+              style={{
+                boxShadow: "var(--wheel-shadow)",
+                opacity: active ? 0 : 1,
+                transition: "opacity var(--dur-windup) var(--ease-standard)",
+              }}
+            />
             <div
               aria-hidden="true"
               className="absolute inset-0 rounded-full"
@@ -754,7 +785,7 @@ export default function SpinWheel({
                 ...promote,
                 transform: "rotate(var(--rot))",
                 backgroundImage: `${separators}, ${conic}`,
-                boxShadow: "var(--wheel-shadow), inset 0 0 0 1px var(--glass-card-border)",
+                boxShadow: "inset 0 0 0 1px var(--glass-card-border)",
               }}
             />
 
@@ -811,7 +842,7 @@ export default function SpinWheel({
                 while the camera is in was measured and is WORSE (46.3 vs 49.6
                 fps at 24 places) — the re-raster it avoids costs more than the
                 texture it saves. */}
-            <div className="absolute inset-0" style={{ ...promote, transform: "rotate(var(--rot))" }}>
+            <div className="absolute inset-0 fade-in" style={{ ...promote, transform: "rotate(var(--rot))" }}>
               {(metrics.drawLabels ? segments : []).map((seg, i) => {
                 const ray = labelRay(i, count, restRotation);
                 const { tier } = metrics;

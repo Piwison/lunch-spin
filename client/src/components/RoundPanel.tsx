@@ -1,4 +1,4 @@
-import { RotateCcw, Salad, ChevronDown } from "lucide-react";
+import { RotateCcw, Salad, ChevronDown, Vote } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { excludedDietaryTagIds, leadingPlaces, roundOrder, voteCounts, type SessionState } from "@shared/session";
 import { useLang } from "@/i18n";
@@ -188,14 +188,14 @@ export default function RoundPanel({
             setHeld([]);
           }}
           aria-expanded={collapsible ? open : undefined}
-          className={`flex items-center gap-1.5 min-h-11 ${collapsible ? "cursor-pointer" : "cursor-default"}`}
+          className={`flex-1 flex items-center justify-between gap-2 min-h-11 ${collapsible ? "cursor-pointer" : "cursor-default"}`}
         >
-          <span className="type-eyebrow" style={{ color: "var(--ink-warm)" }}>
-            {t("wheel.round.title")}
+          <span className="type-eyebrow flex items-center gap-2" style={{ color: "var(--ink-warm)" }}>
+            <Vote size={12} /> {t("wheel.round.title")}
+            {hasMarks && (
+              <span className="w-1.5 h-1.5 rounded-full" style={{ background: "var(--ok)" }} title={t("wheel.round.marks")} />
+            )}
           </span>
-          {hasMarks && (
-            <span className="w-1.5 h-1.5 rounded-full" style={{ background: "var(--ok)" }} title={t("wheel.round.marks")} />
-          )}
           {collapsible && (
             <ChevronDown
               size={14}

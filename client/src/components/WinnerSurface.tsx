@@ -158,7 +158,7 @@ export default function WinnerSurface({
           correctly while never visibly following the finger, which is the worst
           of both. The outer box owns the drag, the inner one owns the entrance. */}
       <div
-        className="w-full touch-none"
+        className="w-full px-2 pb-2 touch-none"
         onClick={(e) => e.stopPropagation()}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
@@ -180,11 +180,11 @@ export default function WinnerSurface({
         className="glass-sheet px-6 flex flex-col items-start gap-5 w-full max-w-lg mx-auto animate-unroll"
         style={{
           paddingTop: 12,
-          paddingBottom: "calc(env(safe-area-inset-bottom) + 2rem)",
-          // Square off the edge that meets the viewport floor; only the top
-          // corners carry the sheet radius.
-          borderBottomLeftRadius: 0,
-          borderBottomRightRadius: 0,
+          // A card, round on all four corners, not a drawer squared off against
+          // the floor: in iOS 26 the floor is not the bottom of the screen —
+          // page still shows behind the floating toolbar, and nothing fixed
+          // reaches it — so the squared edge stood in mid-air.
+          paddingBottom: "max(1.25rem, env(safe-area-inset-bottom))",
         }}
       >
         {/* Grabber. Says "this can be pushed down" without a label, and gives

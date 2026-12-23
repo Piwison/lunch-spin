@@ -46,7 +46,8 @@ export function arrivingName(restaurantId: number): NameFlight | null {
   return last;
 }
 
-/** Play `el` in from where the name stood. Transform only, from the top left. */
+/** Play `el` in from where the name stood. Transform only, from the text's own
+ *  top left — the answer is centred, so that is not the box's. */
 export function landName(el: HTMLElement, from: NameFlight) {
   const to = el.getBoundingClientRect();
   const text = document.createRange();
@@ -54,15 +55,17 @@ export function landName(el: HTMLElement, from: NameFlight) {
   // A name that took two lines at 68px may take one at 50px. Blown back up to
   // 68 that line would start wider than the screen, so it starts at the width
   // it has room for.
-  const room = to.width / Math.max(1, text.getBoundingClientRect().width);
+  const { left, width } = text.getBoundingClientRect();
+  const room = to.width / Math.max(1, width);
   const scale = Math.min(from.fontPx / fontPxOf(el), Math.max(1, room));
+  const transformOrigin = `${left - to.left}px 0`;
   el.animate(
     [
       {
-        transformOrigin: "0 0",
-        transform: `translate(${from.left - to.left}px, ${from.top - to.top}px) scale(${scale})`,
+        transformOrigin,
+        transform: `translate(${from.left - left}px, ${from.top - to.top}px) scale(${scale})`,
       },
-      { transformOrigin: "0 0", transform: "none" },
+      { transformOrigin, transform: "none" },
     ],
     {
       duration: FLIGHT_MS,

@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useParams } from "wouter";
 import SpinWheel, { WheelSegment } from "@/components/SpinWheel";
 import WinnerSurface from "@/components/WinnerSurface";
+import StillWheel, { WaitingHub } from "@/components/StillWheel";
 import TodayAnswer, { type TodayEntry } from "@/components/TodayAnswer";
 import RecentLunchPrompt from "@/components/RecentLunchPrompt";
 import { labelTier, SPIN_REVEAL_DELAY_MS } from "@shared/wheelGeometry";
@@ -35,7 +36,6 @@ import { primaryTag } from "@shared/primaryTag";
 import { ErrorChip } from "@/components/StatusChip";
 import ConfirmDangerDialog from "@/components/ConfirmDangerDialog";
 import TeamWheelHandover, { type Handover } from "@/components/TeamWheelHandover";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { shareText } from "@/lib/shareText";
@@ -616,6 +616,8 @@ export default function WheelApp() {
 
   // Same imperative-opener pattern, for the Wheel tab's settings gear icon —
   // reuses WheelSelector's settings dialog/state instead of a second copy.
+  /** Where WheelSelector puts the wheel's name in the header, below xl. */
+  const [pickerSlot, setPickerSlot] = useState<HTMLDivElement | null>(null);
   const settingsOpenerRef = useRef<((wheelId: number) => void) | null>(null);
   const registerSettingsOpener = useCallback(
     (open: (wheelId: number) => void) => {
@@ -1244,6 +1246,13 @@ export default function WheelApp() {
    *  gone where the zoomed disc covers them, merely receded where it does not. */
   const goneOnPhone = cameraIn && "max-md:opacity-0!";
 
+  /** The Wheel tab has nothing to show yet: no places, or no word on whether
+   *  lunch is decided. Never under a spin or its result. */
+  const wheelPending = restaurantsLoading || (todayPending && !isSpinning && !showResult);
+  /** Today's answer is what is on the screen, and it fills it. */
+  const answerUp = activeTab === "wheel" && showAnswer && !!selectedWheelId && !creatingWheel;
+  const excludedPlaces = restaurants?.filter((r) => r.isExcluded) ?? [];
+
   /** What a new spin would do to today's decision, said before the tap. */
   const myDecision = todayEntries.filter((e) => e.spunBy === user?.id).at(-1);
 
@@ -1330,28 +1339,31 @@ export default function WheelApp() {
   const defaultWheel = wheels?.find((w) => w.id === user.defaultWheelId);
 
   return (
-    <div className="min-h-screen flex flex-col" style={{ background: "var(--ground)" }}>
-      {/* ── HEADER ── */}
+    /* No ground of its own: the body's is behind all of it, and a second copy
+       sized to this box ends where the box does. `svh`, so a page that fits the
+       screen does not scroll by the height of the browser's toolbar. */
+    <div className="min-h-svh flex flex-col">
+      {/* ── HEADER ── one row. Below xl the wheel's name is its title. */}
       <header
-        className="glass-bar glass-bar--bottom px-4 py-2.5 flex items-center justify-between sticky top-0 z-30"
+        className="app-header pl-4 pr-2.5 py-1.5 flex items-center gap-1"
         style={{
           // Everything except the wheel recedes while the camera is pushed in.
-          transform: cameraIn ? "translateY(-12px)" : "none",
-          filter: cameraIn ? "blur(1.6px)" : "none",
-          opacity: cameraIn ? 0.5 : 1,
-          transition:
-            "transform var(--dur-windup) var(--ease-standard), filter var(--dur-windup) var(--ease-standard), opacity var(--dur-windup) var(--ease-standard)",
+          // It dims where it stands: blurred and lifted, it was a smeared strip
+          // with hard edges, and in Safari half of it slid under the status bar.
+          opacity: cameraIn ? 0.32 : 1,
+          transition: "opacity var(--dur-windup) var(--ease-standard)",
           pointerEvents: cameraIn ? "none" : undefined,
         }}
       >
-        <div className="flex items-center gap-3">
-          <div className="w-7 h-7 orb-wheel flex-shrink-0" style={{ animationDuration: "20s" }} />
+        <div className={cn("flex-1 items-center gap-3", firstRun ? "flex" : "hidden xl:flex")}>
+          <div className="w-7 h-7 orb-wheel flex-shrink-0" />
           <span className="type-section" style={{ fontSize: 17, color: "var(--ink-warm)" }}>
             {t("app.brand")}
           </span>
         </div>
+        <div ref={setPickerSlot} className={cn("flex-1 items-center", firstRun ? "hidden" : "flex xl:hidden")} />
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-shrink-0 items-center">
           <DropdownMenu
             open={notifOpen}
             onOpenChange={(open) => {
@@ -1412,10 +1424,14 @@ export default function WheelApp() {
             <DropdownMenuTrigger asChild>
               <button
                 aria-label={t("app.account.menu")}
-                className="w-11 h-11 rounded-full flex items-center justify-center text-sm font-semibold flex-shrink-0 transition-transform active:scale-[var(--press-scale)] hover:brightness-105"
-                style={{ background: "var(--brand-grad)", color: "var(--on-accent)" }}
+                className="size-11 flex items-center justify-center flex-shrink-0 transition-transform active:scale-[var(--press-scale)]"
               >
-                {user.name?.charAt(0).toUpperCase() ?? "?"}
+                {/* Quiet on purpose. A persimmon disc up here was the loudest
+                    thing on every screen, louder than the action the screen is
+                    for, and all it says is who you are. */}
+                <span className="size-8 rounded-full flex items-center justify-center bg-muted text-ink-warm text-[0.8125rem] font-semibold">
+                  {user.name?.charAt(0).toUpperCase() ?? "?"}
+                </span>
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="glass-card w-56">
@@ -1526,6 +1542,7 @@ export default function WheelApp() {
             setCreatingWheel(true);
           }}
           registerSettingsOpener={registerSettingsOpener}
+          slot={pickerSlot}
           pickerHidden={firstRun}
           /* The Wheel tab spends this slot on the filter instead of the gear.
              Two rows come off the top of the most important screen: the filter
@@ -1608,7 +1625,7 @@ export default function WheelApp() {
               both directions. */}
           <div
             className={`flex-1 overflow-y-auto overflow-x-clip pb-dock${
-              !selectedWheelId || creatingWheel ? " flex flex-col" : ""
+              !selectedWheelId || creatingWheel || answerUp ? " flex flex-col" : ""
             }`}
           >
             {creatingWheel && !firstRun ? (
@@ -1658,10 +1675,13 @@ export default function WheelApp() {
                  becomes the containing block of `position: fixed`, so the docked
                  Spin would slide in with the page and then jump (failure mode
                  68). It fades; the other tabs keep the 8px rise. */
-              <div key={activeTab} className={activeTab === "wheel" ? "fade-in" : "tab-enter"}>
+              <div
+                key={activeTab}
+                className={cn(activeTab === "wheel" ? "fade-in" : "tab-enter", answerUp && "grow flex flex-col")}
+              >
 
                 {/* ══ TAB 1: WHEEL — or, once lunch is decided, the answer ══ */}
-                {activeTab === "wheel" && showAnswer && answer && (
+                {answerUp && answer && (
                   <TodayAnswer
                     answer={answer}
                     currentUserId={user.id}
@@ -1702,25 +1722,28 @@ export default function WheelApp() {
                     className={cn(
                       "flex flex-col items-center gap-4 px-4 pt-4 max-w-2xl mx-auto md:pb-8",
                       "md:grid md:max-w-4xl md:items-start md:gap-6 md:grid-cols-[minmax(0,1fr)_340px] lg:grid-cols-[minmax(0,1fr)_380px]",
-                      wheelSegments.length > 0 ? "pb-spin-bar" : "pb-8",
+                      wheelPending || wheelSegments.length > 0 ? "pb-spin-bar" : "pb-8",
                     )}
                   >
 
                     {/* ── WHEEL + SPIN CTA ── */}
-                    {restaurantsLoading || (todayPending && !isSpinning && !showResult) ? (
-                      /* The same "Warming up your wheel" loader as the entry gate,
-                         so a wheel switch reads as a continuation of that state
-                         rather than a new one. It used to be a bare orb blown up
-                         to 72vw with no label — at that size the brand mark stops
-                         reading as a spinner and just looks like a broken wheel
-                         that failed to draw its labels. The pill below stands in
-                         for the SPIN button. */
-                      <div className="flex flex-col items-center gap-8 py-16 w-full md:col-start-1 md:row-start-1 md:row-span-5">
-                        <BrandLoader label={t("app.loading.warming")} size={72} />
-                        {/* Token background, not bg-white/5: on the light theme a
-                            5%-white pill over a near-white page is invisible, so
-                            the SPIN placeholder simply wasn't there. */}
-                        <div className="h-14 w-48 rounded-full animate-pulse" style={{ background: "var(--muted)" }} />
+                    {wheelPending ? (
+                      /* The wheel before its names: the disc, the line under it
+                         and Spin are all standing where they will be, so what
+                         arrives is the content and nothing moves. It used to be
+                         a 72px loader and a grey pill half way down the page. */
+                      <div className="w-full flex flex-col items-center gap-5 md:col-start-1 md:row-start-1 md:row-span-5">
+                        <StillWheel places={wheelSegments.length || 8} className="w-full">
+                          <WaitingHub />
+                        </StillWheel>
+                        <div className="w-full max-w-sm spin-bar">
+                          <Button disabled className="w-full bg-none bg-muted text-muted-foreground">
+                            {t("app.wheel.spin")}
+                          </Button>
+                        </div>
+                        <p role="status" className="type-meta text-center" style={{ color: "var(--muted-foreground)" }}>
+                          {t("app.loading.warming")}
+                        </p>
                       </div>
                     ) : restaurantsError && !accessDeniedCode ? (
                       <div className="flex flex-col items-center gap-4 py-12 text-center">
@@ -1930,12 +1953,13 @@ export default function WheelApp() {
                       </div>
                     )}
 
-                    {/* Who's here and today's votes: two collapsed headers that
-                        read as one block, so the column's gap does not open up
-                        between them. */}
-                    {isShared && (
+                    {/* Who's here, today's votes, and what is sitting out: collapsed
+                        headers of one kind that read as one block, so the
+                        column's gap does not open up between them. Not while the
+                        wheel is getting ready — they may be on their way out. */}
+                    {!wheelPending && (isShared || excludedPlaces.length > 0) && (
                       <div className={cn("w-full flex flex-col md:col-start-2", goneOnPhone)} style={recedeStyle}>
-                        {wheelData && (
+                        {isShared && wheelData && (
                           <WheelMembers
                             ownerId={wheelData.ownerId}
                             owner={wheelData.owner}
@@ -1945,7 +1969,7 @@ export default function WheelApp() {
                             collapsible
                           />
                         )}
-                        <RoundPanel
+                        {isShared && <RoundPanel
                           restaurants={roundCandidates.map((r) => ({ id: r.id, name: r.name, tagIds: r.tags.map((tag) => tag.id) }))}
                           tags={(tags ?? []).map((t) => ({ id: t.id, name: t.name, color: t.color, category: t.category }))}
                           session={session}
@@ -1961,72 +1985,63 @@ export default function WheelApp() {
                           onToggleDietary={toggleMyDietary}
                           onClear={roundMarks.clear}
                           collapsible
-                        />
-                      </div>
-                    )}
-
-                    {/* Excluded restaurants — collapsed by default to keep the wheel the focus */}
-                    {restaurants && restaurants.some((r) => r.isExcluded) && (
-                      <div
-                        className={cn("w-full rounded-xl overflow-hidden md:col-start-2", goneOnPhone)}
-                        style={{
-                          background: "var(--card)",
-                          border: "1px solid var(--border)",
-                          ...recedeStyle,
-                        }}
-                      >
-                        <button
-                          onClick={() => setShowExcluded((s) => !s)}
-                          className="w-full flex items-center justify-between gap-2 px-4 text-left transition-colors hover:bg-white/3"
-                          style={{ minHeight: 56 }}
-                        >
-                          <div className="type-eyebrow flex items-center gap-2" style={{ color: "var(--ink-warm)" }}>
-                            <Clock size={12} /> {t("app.excluded.title")}
-                            <Badge size="md">{restaurants.filter((r) => r.isExcluded).length}</Badge>
-                          </div>
-                          <ChevronDown
-                            size={14}
-                            className="text-muted-foreground transition-transform duration-200"
-                            style={{ transform: showExcluded ? "rotate(180deg)" : "none" }}
-                          />
-                        </button>
-                        {showExcluded && (
-                          <ul className="flex flex-col gap-1.5 px-4 pb-3 border-t border-border/30 pt-2.5">
-                            {restaurants.filter((r) => r.isExcluded).map((r) => (
-                              <li key={r.id} className="flex items-center justify-between gap-2 type-meta">
-                                <span className="truncate text-muted-foreground">{r.name}</span>
-                                <span className="flex items-center gap-1.5 flex-shrink-0">
-                                  {r.excludedUntil && (
-                                    <span
-                                      className="px-2 py-0.5 rounded-full type-meta"
-                                      style={{
-                                        background: "oklch(from var(--destructive) l c h / 0.12)",
-                                        color: "var(--brand-text)",
-                                      }}
-                                    >
-                                      {t("app.excluded.backIn", { time: timeLeftLabel(t, new Date(r.excludedUntil)) ?? t("common.left.none") })}
+                        />}
+                        {excludedPlaces.length > 0 && (
+                          <div className="w-full max-w-2xl flex flex-col">
+                            <button
+                              onClick={() => setShowExcluded((s) => !s)}
+                              aria-expanded={showExcluded}
+                              className="flex items-center justify-between gap-2 min-h-11 text-left"
+                            >
+                              <span className="type-eyebrow flex items-center gap-2" style={{ color: "var(--ink-warm)" }}>
+                                <Clock size={12} /> {t("app.excluded.title")}
+                                <span style={{ color: "var(--body-warm)" }}>· {excludedPlaces.length}</span>
+                              </span>
+                              <ChevronDown
+                                size={14}
+                                className="text-muted-foreground transition-transform duration-200"
+                                style={{ transform: showExcluded ? "rotate(180deg)" : "none" }}
+                              />
+                            </button>
+                            {showExcluded && (
+                              <ul className="flex flex-col gap-1.5 pb-2">
+                                {excludedPlaces.map((r) => (
+                                  <li key={r.id} className="flex items-center justify-between gap-2 type-meta">
+                                    <span className="truncate text-muted-foreground">{r.name}</span>
+                                    <span className="flex items-center gap-1.5 flex-shrink-0">
+                                      {r.excludedUntil && (
+                                        <span
+                                          className="px-2 py-0.5 rounded-full type-meta"
+                                          style={{
+                                            background: "oklch(from var(--destructive) l c h / 0.12)",
+                                            color: "var(--brand-text)",
+                                          }}
+                                        >
+                                          {t("app.excluded.backIn", { time: timeLeftLabel(t, new Date(r.excludedUntil)) ?? t("common.left.none") })}
+                                        </span>
+                                      )}
+                                      {/* 44px, not the row's own height: this is a
+                                          real tap target on a phone, and the app's
+                                          floor for one is 44 (failure mode 35). */}
+                                      <Button
+                                        onClick={() =>
+                                          selectedWheelId &&
+                                          reenableRestaurant.mutate({ wheelId: selectedWheelId, restaurantId: r.id })
+                                        }
+                                        disabled={reenableRestaurant.isPending}
+                                        aria-label={t("app.excluded.restoreAria", { name: r.name })}
+                                        variant="positive"
+                                        size="md"
+                                        className="gap-1.5 px-3"
+                                      >
+                                        <RefreshCw size={11} /> {t("app.excluded.now")}
+                                      </Button>
                                     </span>
-                                  )}
-                                  {/* 44px, not the row's own height: this is a
-                                      real tap target on a phone, and the app's
-                                      floor for one is 44 (failure mode 35). */}
-                                  <Button
-                                    onClick={() =>
-                                      selectedWheelId &&
-                                      reenableRestaurant.mutate({ wheelId: selectedWheelId, restaurantId: r.id })
-                                    }
-                                    disabled={reenableRestaurant.isPending}
-                                    aria-label={t("app.excluded.restoreAria", { name: r.name })}
-                                    variant="positive"
-                                    size="md"
-                                    className="gap-1.5 px-3"
-                                  >
-                                    <RefreshCw size={11} /> {t("app.excluded.now")}
-                                  </Button>
-                                </span>
-                              </li>
-                            ))}
-                          </ul>
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                          </div>
                         )}
                       </div>
                     )}
@@ -2058,6 +2073,7 @@ export default function WheelApp() {
 
           {/* ── MOBILE BOTTOM TAB BAR — docked Liquid Glass capsule, fixed to the
                 viewport so it's reachable at any scroll position ── */}
+          <div aria-hidden="true" className="wheel-floor md:hidden" style={{ opacity: cameraIn ? 1 : 0 }} />
           <nav
             className="md:hidden fixed bottom-0 left-0 right-0 z-40 flex justify-center px-3"
             style={{
@@ -2065,6 +2081,10 @@ export default function WheelApp() {
               // the dock's height and the space kept clear for it are one fact.
               paddingTop: "var(--dock-lift)",
               paddingBottom: "var(--dock-floor)",
+              // The result stands over the dock, and it is glass: the active
+              // tab came through it as an orange stain behind Respin.
+              opacity: showResult ? 0 : 1,
+              transition: "opacity var(--dur-view) var(--ease-standard)",
             }}
             aria-label={t("app.views")}
           >

@@ -1,9 +1,9 @@
-import { Footprints, MapPin, Navigation, Send, Star } from "lucide-react";
+import { Footprints, MapPin, Send, Star } from "lucide-react";
 import { useLayoutEffect, useState, type ReactNode } from "react";
 import { taipeiClock } from "@shared/lunch";
 import type { TodayDecision, TodaysAnswer } from "@shared/todaysAnswer";
-import { normalizeDeg, paneCenterDeg, panes } from "@shared/wheelGeometry";
 import DisplayName from "@/components/DisplayName";
+import StillWheel from "@/components/StillWheel";
 import { Button } from "@/components/ui/button";
 import { useLang } from "@/i18n";
 import { arrivingName, type NameFlight } from "@/lib/nameFlight";
@@ -40,74 +40,6 @@ interface TodayAnswerProps {
   onAnother: () => void;
   /** Yesterday's "how was it?", quiet, under everything else. */
   children?: ReactNode;
-}
-
-/** The disc's width, and how much of it shows above the answer. */
-const DISC_PX = 318;
-const DISC_SHOWN_PX = 132;
-const POINTER_DEG = 270;
-
-/**
- * The wheel where it stopped: the winning pane under the pointer, the rest
- * dissolving into the page. A picture of the result, not a wheel — it does not
- * turn and names nobody, because the answer is written right under it.
- */
-function StoppedDisc({ places }: { places: number }) {
-  // The winner has left the wheel by now (deciding on it is what excludes it).
-  const count = Math.min(Math.max(places + 1, 3), 24);
-  const disc = panes(count);
-  const turn = normalizeDeg(POINTER_DEG - paneCenterDeg(0, count));
-  const fill = disc
-    .map(
-      p =>
-        `var(${p.heavy ? "--pane-heavy" : "--pane-light"}) ${p.startDeg}deg ${p.endDeg}deg`
-    )
-    .join(", ");
-  const sweep = 360 / count;
-  return (
-    <div
-      aria-hidden="true"
-      className="relative -mx-4 overflow-hidden flex-shrink-0"
-      style={{
-        height: DISC_SHOWN_PX,
-        maskImage: "linear-gradient(to bottom, #000 45%, transparent)",
-      }}
-    >
-      <div
-        className="absolute rounded-full"
-        style={{
-          width: DISC_PX,
-          height: DISC_PX,
-          top: 12,
-          left: "50%",
-          marginLeft: -DISC_PX / 2,
-          transform: `rotate(${turn}deg)`,
-          backgroundImage: [
-            `conic-gradient(from 90deg, var(--pane-win-edge) 0deg 0.4deg, var(--pane-win) 0.8deg ${sweep - 0.8}deg, var(--pane-win-edge) ${sweep - 0.4}deg ${sweep}deg, transparent ${sweep}deg)`,
-            `repeating-conic-gradient(from 90deg, var(--pane-gap) 0deg 1.2deg, transparent 1.2deg ${sweep}deg)`,
-            `conic-gradient(from 90deg, ${fill})`,
-          ].join(", "),
-          boxShadow:
-            "0 1px 10px rgb(20 22 28 / 0.08), inset 0 0 0 1px var(--glass-card-border)",
-        }}
-      />
-      <svg
-        className="absolute left-1/2 top-0 -translate-x-1/2"
-        width={32}
-        height={30}
-        viewBox="0 0 32 30"
-        fill="none"
-      >
-        <path
-          d="M16 29L3 3L29 3Z"
-          fill="var(--brand)"
-          stroke="var(--paper)"
-          strokeWidth="1.5"
-          strokeLinejoin="round"
-        />
-      </svg>
-    </div>
-  );
 }
 
 /** The tick on a sent answer, drawn in when it has only just been sent. */
@@ -193,66 +125,87 @@ export default function TodayAnswer({
   const mainHours = hours(main);
 
   return (
+    /* One axis: the pointer, the pane it stopped on, the name, what to do about
+       it. On a phone the column fills the screen — the disc takes what room
+       there is, and the actions stand where Spin stood, under the thumb. */
     <div
       className={cn(
-        "w-full max-w-md mx-auto px-4 pt-3 pb-8 flex flex-col",
+        "w-full max-w-md mx-auto px-4 pt-4 md:pb-8 grow md:grow-0 flex flex-col",
         !from && "tab-enter"
       )}
     >
-      <div className={from ? "fade-in" : undefined}>
-        <StoppedDisc places={placesInPlay} />
+      {/* The wheel where it stopped, going into the page below the hub. A picture
+          of the result: it does not turn and names nobody, because the answer is
+          written right under it. The negative margins are the pointer's tip and
+          the shadow, which the mask would otherwise cut. */}
+      <div
+        aria-hidden="true"
+        className={cn(
+          "-mx-4 -mt-4 px-4 pt-4 overflow-hidden basis-32 grow-[999] max-h-[min(62vw,16rem)] md:grow-0 md:basis-52",
+          from && "fade-in"
+        )}
+        style={{
+          maskImage: "linear-gradient(to bottom, #000 42%, transparent 97%)",
+        }}
+      >
+        {/* The winner has left the wheel by now: deciding on it excludes it. */}
+        <StillWheel places={placesInPlay + 1} won className="mx-auto" />
       </div>
 
       <section
         aria-label={t("wheel.result.today")}
-        className="flex flex-col -mt-3"
+        className="grow flex flex-col text-center"
       >
         <p
-          className={cn("type-eyebrow mb-2.5", late)}
+          className={cn("type-eyebrow mt-3 mb-2", late)}
           style={{ color: "var(--ink-warm)" }}
         >
           {t("wheel.result.today")}
         </p>
-        <DisplayName name={main.name} maxPx={50} from={from} />
-        <div className={cn("flex flex-col", late)}>
-          <ul
-            className="mt-3 flex flex-wrap items-center gap-x-3.5 gap-y-1 type-meta"
-            style={{ color: "var(--body)" }}
-          >
-            {mainWalk && (
-              <li className="flex items-center gap-1.5">
-                <Footprints size={14} className="flex-shrink-0" /> {mainWalk}
-              </li>
-            )}
-            {mainHours && <li>{mainHours}</li>}
-            {rating != null && (
-              <li
-                className="flex items-center gap-1"
-                aria-label={t("wheel.today.rating", { n: rating.toFixed(1) })}
-              >
-                <Star
-                  size={14}
-                  className="flex-shrink-0"
-                  style={{ fill: "var(--star)", color: "var(--star-edge)" }}
-                />
-                {rating.toFixed(1)}
-              </li>
-            )}
-          </ul>
-          <p className="type-meta mt-1" style={{ color: "var(--body-warm)" }}>
+        <DisplayName name={main.name} maxPx={52} from={from} />
+        <div className={cn("grow flex flex-col", late)}>
+          {(mainWalk || mainHours || rating != null) && (
+            <ul
+              className="mt-2.5 flex flex-wrap items-center justify-center gap-x-3.5 gap-y-1 type-meta"
+              style={{ color: "var(--body)" }}
+            >
+              {mainWalk && (
+                <li className="flex items-center gap-1.5">
+                  <Footprints size={14} className="flex-shrink-0" /> {mainWalk}
+                </li>
+              )}
+              {mainHours && <li>{mainHours}</li>}
+              {rating != null && (
+                <li
+                  className="flex items-center gap-1"
+                  aria-label={t("wheel.today.rating", { n: rating.toFixed(1) })}
+                >
+                  <Star
+                    size={14}
+                    className="flex-shrink-0"
+                    style={{ fill: "var(--star)", color: "var(--star-edge)" }}
+                  />
+                  {rating.toFixed(1)}
+                </li>
+              )}
+            </ul>
+          )}
+          <p className="type-meta mt-1.5" style={{ color: "var(--body-warm)" }}>
             {decided(main)}
           </p>
 
-          <div className="mt-5 flex gap-2.5">
+          {/* A pair, so they are set as one: same width, same type. The filled
+              one is the louder by its fill alone. */}
+          <div className="mt-auto pt-5 md:mt-0 md:pt-7 flex gap-2.5">
             <Button
-              className="flex-[1.2] min-w-0 px-3"
+              className="flex-1 min-w-0 px-3 text-(length:--control-label-md) tracking-normal font-semibold"
               onClick={() => onDirections(main)}
             >
-              <Navigation size={17} /> {t("wheel.result.directions")}
+              <MapPin size={17} /> {t("wheel.result.directions")}
             </Button>
             <Button
               variant={sent ? "positive" : "secondary"}
-              className="flex-1 min-w-0 px-3"
+              className="flex-1 min-w-0 px-3 font-semibold"
               onClick={() => onShare(main)}
               disabled={sharing}
               aria-label={sent ? t("wheel.share.sendAgain") : undefined}
@@ -272,7 +225,7 @@ export default function TodayAnswer({
           <Button
             variant="ghost"
             size="md"
-            className="mt-1.5 self-center"
+            className="mt-1 self-center"
             onClick={onAnother}
           >
             {t(
