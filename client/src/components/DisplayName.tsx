@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { DISPLAY_MAX_LINES, fitDisplayName } from "@shared/displayFit";
+import { landName, leaveName, type NameFlight } from "@/lib/nameFlight";
 
 /**
  * A restaurant's name at display size — the result sheet and today's answer.
@@ -19,9 +20,15 @@ import { DISPLAY_MAX_LINES, fitDisplayName } from "@shared/displayFit";
 export default function DisplayName({
   name,
   maxPx,
+  leavesAs,
+  from,
 }: {
   name: string;
   maxPx?: number;
+  /** The place's id, when another surface may carry this name on from here. */
+  leavesAs?: number;
+  /** Where the name stood on the surface before this one: it moves in from there. */
+  from?: NameFlight | null;
 }) {
   /* The name's own box decides how much room it has — not the viewport, because
      both surfaces stop growing long before a tablet does. Measured, so a
@@ -39,6 +46,17 @@ export default function DisplayName({
     return () => ro.disconnect();
   }, []);
   const fit = fitDisplayName(name, width, maxPx);
+
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (leavesAs == null || !el) return;
+    return () => leaveName(leavesAs, el);
+  }, [leavesAs]);
+  // Runs in the commit that also carries the fitted size, so what it measures is
+  // the name as it will stand.
+  useLayoutEffect(() => {
+    if (from && ref.current) landName(ref.current, from);
+  }, [from]);
 
   return (
     <h2

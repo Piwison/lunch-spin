@@ -1098,6 +1098,24 @@
   .reveal { opacity: 1 !important; transform: none !important; }
 }
 
+/* ─── Today's votes, and the result becoming today's answer ─────────────────────
+   Each plays once, for something that just happened. The name's own move is in
+   lib/nameFlight.ts; these are what forms around it. */
+@keyframes check-draw {
+  from { stroke-dasharray: 1; stroke-dashoffset: 1; }
+  to   { stroke-dasharray: 1; stroke-dashoffset: 0; }
+}
+@layer components {
+  .mark-pop { animation: onb-pop 260ms var(--ease-settle) backwards; }
+  .land-late { animation: fade-in 260ms ease-out 160ms backwards; }
+  .check-draw path { animation: check-draw 320ms var(--ease-standard) backwards; }
+  .land-late .check-draw path { animation-delay: 240ms; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .mark-pop, .land-late, .check-draw path { animation: none !important; }
+  }
+}
+
 /* ─── First run (OnboardingFlow) ───────────────────────────────────────────────
    Motion that answers the person, nothing that idles: the radar pings only
    while a search is actually in flight, the rings and the wheel arrive once,

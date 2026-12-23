@@ -7,6 +7,8 @@ import { Button } from "@/components/ui/button";
 interface WinnerSurfaceProps {
   /** The winning restaurant's name. Set full bleed, with no card around it. */
   name: string;
+  /** Which place, when closing this hands its name on to today's answer. */
+  restaurantId?: number;
   /** "Closing in ~N min — hurry!" when the winner is open but not for long. */
   closingSoonMinutes?: number | null;
   isClosingSoon?: boolean;
@@ -72,6 +74,7 @@ const GHOST_ON_GLASS: CSSProperties = {
 
 export default function WinnerSurface({
   name,
+  restaurantId,
   closingSoonMinutes,
   isClosingSoon = false,
   meta,
@@ -202,7 +205,7 @@ export default function WinnerSurface({
           <p className="type-eyebrow mb-3" style={{ color: "var(--ink-warm)" }}>
             {eyebrow ?? t("wheel.result.today")}
           </p>
-          <DisplayName name={name} />
+          <DisplayName name={name} leavesAs={restaurantId} />
           {meta && (
             <div className="type-meta mt-4" style={{ color: "var(--body)" }}>
               {meta}

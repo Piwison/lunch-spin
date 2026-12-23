@@ -1,6 +1,6 @@
 import type { MessageKey } from "@/i18n/dict";
 
-type ErrorLike = { data?: { code?: string } | null } | null | undefined;
+export type ErrorLike = { data?: { code?: string } | null } | null | undefined;
 
 const KEYS: Record<string, MessageKey> = {
   BAD_REQUEST: "err.BAD_REQUEST",

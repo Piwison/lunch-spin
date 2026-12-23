@@ -40,8 +40,7 @@ import {
   getUserDietary,
   pingPresence,
   setUserDietary,
-  toggleRoundMark,
-  placeRoundMark,
+  setRoundMark,
 } from "./db";
 import {
   addRestaurant,
@@ -1549,24 +1548,26 @@ export const appRouter = router({
   // ─── Session (vetoes & votes) ─────────────────────────────────────────────────
 
   session: router({
+    // `on` says what the person asked for — this mark on, or off — rather than
+    // "the other way round from whatever you have". The panel answers a tap
+    // before the server does, so a toggle would turn a retry, or a mark already
+    // changed on their other phone, into the opposite of what they are looking
+    // at. Left out only by a page loaded before `on` existed: those toggle.
     veto: protectedProcedure
-      .input(z.object({ wheelId: z.number(), restaurantId: z.number() }))
+      .input(z.object({ wheelId: z.number(), restaurantId: z.number(), on: z.boolean().optional() }))
       .mutation(async ({ ctx, input }) => {
         const isMember = await isWheelMember(input.wheelId, ctx.user.id);
         if (!isMember) throw new TRPCError({ code: "FORBIDDEN" });
-        await toggleRoundMark(input.wheelId, "veto", input.restaurantId, ctx.user.id);
+        await setRoundMark(input.wheelId, "veto", input.restaurantId, ctx.user.id, input.on);
         return { success: true };
       }),
 
     vote: protectedProcedure
-      // `on: true` only ever adds the vote (History's "due for a comeback"); the
-      // round panel omits it and toggles.
-      .input(z.object({ wheelId: z.number(), restaurantId: z.number(), on: z.literal(true).optional() }))
+      .input(z.object({ wheelId: z.number(), restaurantId: z.number(), on: z.boolean().optional() }))
       .mutation(async ({ ctx, input }) => {
         const isMember = await isWheelMember(input.wheelId, ctx.user.id);
         if (!isMember) throw new TRPCError({ code: "FORBIDDEN" });
-        if (input.on) await placeRoundMark(input.wheelId, "vote", input.restaurantId, ctx.user.id);
-        else await toggleRoundMark(input.wheelId, "vote", input.restaurantId, ctx.user.id);
+        await setRoundMark(input.wheelId, "vote", input.restaurantId, ctx.user.id, input.on);
         return { success: true };
       }),
 

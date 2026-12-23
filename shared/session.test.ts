@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   applyDietary,
+  applyRoundOps,
   applyVetoes,
   applyVoteWeights,
   dietaryForPresent,
   excludedDietaryTagIds,
+  leadingPlaces,
+  roundOrder,
   vetoedIds,
   voteCounts,
   VOTE_WEIGHT,
@@ -129,5 +132,94 @@ describe("applyDietary", () => {
   });
   it("returns everything when no tags are avoided", () => {
     expect(applyDietary(rests, []).map((r) => r.id)).toEqual([1, 2, 3]);
+  });
+});
+
+describe("applyRoundOps", () => {
+  const vote = (restaurantId: number, on: boolean) => ({ type: "mark", kind: "vote", restaurantId, on }) as const;
+  const veto = (restaurantId: number, on: boolean) => ({ type: "mark", kind: "veto", restaurantId, on }) as const;
+
+  it("returns the very same state when nothing is pending", () => {
+    expect(applyRoundOps(state, 10, [])).toBe(state);
+  });
+
+  it("adds my vote to a place nobody has voted for", () => {
+    expect(voteCounts(applyRoundOps(state, 10, [vote(9, true)])).get(9)).toBe(1);
+  });
+
+  it("adds my vote beside a teammate's, last", () => {
+    const next = applyRoundOps(state, 30, [vote(3, true)]);
+    expect(next.votes.find((m) => m.restaurantId === 3)?.userIds).toEqual([10, 20, 30]);
+  });
+
+  it("does not count me twice once the server has caught up", () => {
+    const next = applyRoundOps(state, 10, [vote(3, true)]);
+    expect(next.votes.find((m) => m.restaurantId === 3)?.userIds).toEqual([10, 20]);
+  });
+
+  it("takes back only my own mark", () => {
+    const next = applyRoundOps(state, 10, [vote(3, false)]);
+    expect(next.votes.find((m) => m.restaurantId === 3)?.userIds).toEqual([20]);
+  });
+
+  it("the last of several taps on one place wins", () => {
+    const next = applyRoundOps(state, 30, [veto(3, true), veto(3, false), veto(3, true)]);
+    expect(vetoedIds(next).sort()).toEqual([1, 3]);
+  });
+
+  it("clear drops everyone's votes and vetoes, and nobody's I don't eat", () => {
+    const next = applyRoundOps(state, 10, [vote(9, true), { type: "clear" }]);
+    expect(voteCounts(next).size).toBe(0);
+    expect(vetoedIds(next)).toEqual([]);
+    expect(next.dietary).toBe(state.dietary);
+  });
+
+  it("a vote made after a clear survives it", () => {
+    const next = applyRoundOps(state, 10, [{ type: "clear" }, vote(9, true)]);
+    expect(Array.from(voteCounts(next))).toEqual([[9, 1]]);
+  });
+
+  it("does not write to the state it was given", () => {
+    const before = JSON.stringify(state);
+    applyRoundOps(state, 30, [vote(3, true), veto(1, false), { type: "clear" }]);
+    expect(JSON.stringify(state)).toBe(before);
+  });
+});
+
+describe("roundOrder", () => {
+  const places = [
+    { id: 1, name: "Ramen" },
+    { id: 2, name: "Bento" },
+    { id: 3, name: "Curry" },
+  ];
+
+  it("opens most-voted first, then by name", () => {
+    expect(roundOrder(places, new Map([[3, 2]]), [])).toEqual([3, 2, 1]);
+  });
+
+  it("holds the order it already has when the votes change", () => {
+    expect(roundOrder(places, new Map([[1, 5]]), [3, 2, 1])).toEqual([3, 2, 1]);
+  });
+
+  it("puts places that arrive later at the end, and drops ones that left", () => {
+    expect(roundOrder([...places.slice(0, 2), { id: 4, name: "Deli" }], new Map([[4, 9]]), [3, 2, 1])).toEqual([2, 1, 4]);
+  });
+});
+
+describe("leadingPlaces", () => {
+  it("is null until somebody votes", () => {
+    expect(leadingPlaces(new Map(), [1, 2])).toBeNull();
+  });
+
+  it("names the place with the most votes", () => {
+    expect(leadingPlaces(new Map([[1, 1], [2, 3]]), [1, 2])).toEqual({ ids: [2], votes: 3 });
+  });
+
+  it("keeps every place in a tie", () => {
+    expect(leadingPlaces(new Map([[1, 2], [2, 2], [3, 1]]), [1, 2, 3])).toEqual({ ids: [1, 2], votes: 2 });
+  });
+
+  it("ignores votes for a place that is off the wheel", () => {
+    expect(leadingPlaces(new Map([[1, 4], [2, 1]]), [2, 3])).toEqual({ ids: [2], votes: 1 });
   });
 });

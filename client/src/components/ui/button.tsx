@@ -23,7 +23,8 @@ import { cn } from "@/lib/utils";
  *   brand-outline        a persimmon hairline — a secondary action that still
  *                        belongs to the brand ("Add" beside a field).
  *   ghost                no edge at all — "other", "cancel", tertiary ways out.
- *   positive             the ok tint — putting something back (re-enable).
+ *   positive             the ok tint — putting something back (re-enable), or an
+ *                        action that has been done and can be done again (sent).
  *   destructive          the one filled red — confirming a delete.
  *   destructive-outline  a red hairline — offering a delete, one step before.
  *   link                 inline text.

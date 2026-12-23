@@ -10,6 +10,7 @@ import TodayAnswer, { type TodayEntry } from "@/components/TodayAnswer";
 import RecentLunchPrompt from "@/components/RecentLunchPrompt";
 import { labelTier, SPIN_REVEAL_DELAY_MS } from "@shared/wheelGeometry";
 import { useReducedMotion } from "@/hooks/useReducedMotion";
+import { useRoundMarks } from "@/hooks/useRoundMarks";
 import RestaurantTab from "@/components/RestaurantTab";
 import FilterBar, { FilterTrigger } from "@/components/FilterBar";
 import { SpinWheelIcon } from "@/components/SpinWheelIcon";
@@ -23,7 +24,7 @@ import RoundPanel from "@/components/RoundPanel";
 import { toast } from "sonner";
 import { X, AlertTriangle, MapPin, Clock, Clock3, RefreshCw, Plus, Utensils, History, ChevronDown, LogOut, Star, Sun, Moon, Footprints, Settings, Bell, Trash2, Languages, Send } from "lucide-react";
 import { filterRestaurantsByDistance, filterRestaurantsByTags } from "@shared/filter";
-import { applyDietary, EMPTY_SESSION, excludedDietaryTagIds, vetoedIds, type SessionState } from "@shared/session";
+import { applyDietary, applyRoundOps, EMPTY_SESSION, excludedDietaryTagIds, vetoedIds, type SessionState } from "@shared/session";
 import { isFirstRun } from "@shared/onboarding";
 import { nextWheelToOpen } from "@shared/bootstrap";
 import { replacesMine, todaysAnswer, withOwnSpin } from "@shared/todaysAnswer";
@@ -152,6 +153,10 @@ export default function WheelApp() {
   const [heldSpinId, setHeldSpinId] = useState<number | null>(null);
   const releaseHeld = useCallback((id: number) => setHeldSpinId((cur) => (cur === id ? null : cur)), []);
   const [sharing, setSharing] = useState(false);
+  /** Spins whose message has left from here. On a shared wheel an announced spin
+   *  says so by itself (`accepted`); this covers the moment before the server
+   *  answers, a teammate's pick passed on, and personal wheels. */
+  const [sentSpinIds, setSentSpinIds] = useState<ReadonlySet<number>>(new Set());
   const [notifOpen, setNotifOpen] = useState(false);
   const [presentUserIds, setPresentUserIds] = useState<number[]>([]);
   const [sharedText, setSharedText] = useState<string | null>(null);
@@ -690,12 +695,13 @@ export default function WheelApp() {
   });
   const toggleMyDietary = (tagId: number) =>
     setDietary.mutate({ tagIds: myDietary.includes(tagId) ? myDietary.filter((id) => id !== tagId) : [...myDietary, tagId] });
+  const roundMarks = useRoundMarks(selectedWheelId, (e) => toast.error(userError(e, t)));
   const session: SessionState = useMemo(
     () =>
       isShared
-        ? (realtimeQuery.data?.session ?? EMPTY_SESSION)
+        ? applyRoundOps(realtimeQuery.data?.session ?? EMPTY_SESSION, user?.id ?? 0, roundMarks.ops)
         : { ...EMPTY_SESSION, dietary: user && myDietary.length > 0 ? [{ userId: user.id, tagIds: myDietary }] : [] },
-    [isShared, realtimeQuery.data?.session, myDietary, user],
+    [isShared, realtimeQuery.data?.session, roundMarks.ops, myDietary, user],
   );
 
   // Today's lunches. A shared wheel already polls wheels.realtime, which carries
@@ -803,12 +809,6 @@ export default function WheelApp() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [realtimeQuery.data?.latestSpin, user]);
 
-  // Refetch the round state right after my own action so it reflects instantly
-  // (instead of waiting for the next ~3s poll).
-  const refreshSession = () => {
-    if (selectedWheelId) utils.wheels.realtime.invalidate({ wheelId: selectedWheelId });
-  };
-
   // The viewer's own stars, for the "how was it?" prompt (which never asks about
   // a place you have already rated).
   const { data: ratingSummaries } = trpc.restaurants.ratings.useQuery(
@@ -849,9 +849,6 @@ export default function WheelApp() {
     },
     onError: (e) => toast.error(userError(e, t)),
   });
-  const vetoMutation = trpc.session.veto.useMutation({ onSuccess: refreshSession });
-  const voteMutation = trpc.session.vote.useMutation({ onSuccess: refreshSession });
-  const clearRound = trpc.session.clear.useMutation({ onSuccess: refreshSession });
 
   const addShared = trpc.restaurants.addBulk.useMutation({
     onSuccess: (res) => {
@@ -1030,6 +1027,9 @@ export default function WheelApp() {
     setIsSpinning(true);
     replacingRef.current = user ? replacesMine(todayEntries, user.id, new Date()) : null;
     try {
+      // A vote shows on screen before the server has it, so a spin right behind
+      // one waits its turn: what the panel says is what gets weighed.
+      await roundMarks.heard();
       const { id, restaurantId } = await createSpin.mutateAsync({
         wheelId: selectedWheelId,
         candidateIds: wheelSegments.map((s) => s.id),
@@ -1146,7 +1146,7 @@ export default function WheelApp() {
    *
    * Returns whether it went out.
    */
-  const sendToGroup = async (entry: Pick<TodayEntry, "name" | "mapUrl" | "walkSeconds" | "openStatus" | "closesAt">, announceSpinId: number | null) => {
+  const sendToGroup = async (entry: Pick<TodayEntry, "spinId" | "name" | "mapUrl" | "walkSeconds" | "openStatus" | "closesAt">, announceSpinId: number | null) => {
     if (sharing) return false;
     const facts = [
       wheelData?.distanceEnabled && entry.walkSeconds != null ? walkLabel(t, entry.walkSeconds / 60) : null,
@@ -1169,6 +1169,7 @@ export default function WheelApp() {
       return false;
     }
     if (outcome === "copied") toast.success(t("wheel.share.copied"));
+    setSentSpinIds((ids) => new Set(ids).add(entry.spinId));
     if (isShared && announceSpinId != null && selectedWheelId) {
       acceptSpin.mutate({ wheelId: selectedWheelId, spinId: announceSpinId });
     }
@@ -1276,7 +1277,7 @@ export default function WheelApp() {
       case "round":
         return {
           label: t("app.block.clearRound"),
-          run: () => selectedWheelId && clearRound.mutate({ wheelId: selectedWheelId }),
+          run: roundMarks.clear,
         };
       case "filters":
         return {
@@ -1671,6 +1672,7 @@ export default function WheelApp() {
                     onDirections={(e) => openDirections(e.name, e.mapUrl)}
                     onShare={(e) => void sendToGroup(e, e.spunBy === user.id && !e.accepted ? e.spinId : null)}
                     sharing={sharing}
+                    sent={sentSpinIds.has(answer.main.spinId) || (isShared && answer.main.accepted)}
                     onAnother={() => setChoosingOn(selectedWheelId)}
                   >
                     {spinHistory && selectedWheelId && (
@@ -1953,11 +1955,11 @@ export default function WheelApp() {
                             ...(realtimeQuery.data?.members ?? wheelData?.members ?? []),
                           ]}
                           onAddCuisines={() => setActiveTab("restaurants")}
-                          onVote={(id) => selectedWheelId && voteMutation.mutate({ wheelId: selectedWheelId, restaurantId: id })}
-                          onVeto={(id) => selectedWheelId && vetoMutation.mutate({ wheelId: selectedWheelId, restaurantId: id })}
+                          onVote={roundMarks.vote}
+                          onVeto={roundMarks.veto}
                           myDietary={myDietary}
                           onToggleDietary={toggleMyDietary}
-                          onClear={() => selectedWheelId && clearRound.mutate({ wheelId: selectedWheelId })}
+                          onClear={roundMarks.clear}
                           collapsible
                         />
                       </div>
@@ -2090,6 +2092,7 @@ export default function WheelApp() {
         return (
           <WinnerSurface
             name={spinResult.label}
+            restaurantId={spinResult.id}
             isClosingSoon={win?.openStatus === "closing_soon"}
             closingSoonMinutes={win?.minutesUntilClose ?? null}
             meta={

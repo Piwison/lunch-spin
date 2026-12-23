@@ -1004,6 +1004,18 @@ async function placeRoundMark(wheelId, kind, refId, userId) {
   const now = /* @__PURE__ */ new Date();
   await db.insert(roundMarks).values({ wheelId, kind, refId, userId, createdAt: now }).onDuplicateKeyUpdate({ set: { createdAt: now } });
 }
+async function removeRoundMark(wheelId, kind, refId, userId) {
+  const db = await getDb();
+  if (!db) return;
+  await db.delete(roundMarks).where(
+    and(
+      eq(roundMarks.wheelId, wheelId),
+      eq(roundMarks.kind, kind),
+      eq(roundMarks.refId, refId),
+      eq(roundMarks.userId, userId)
+    )
+  );
+}
 async function toggleRoundMark(wheelId, kind, refId, userId) {
   const db = await getDb();
   if (!db) return;
@@ -1020,6 +1032,11 @@ async function toggleRoundMark(wheelId, kind, refId, userId) {
   } else {
     await db.insert(roundMarks).values({ wheelId, kind, refId, userId, createdAt: now }).onDuplicateKeyUpdate({ set: { createdAt: now } });
   }
+}
+async function setRoundMark(wheelId, kind, refId, userId, on) {
+  if (on === void 0) return toggleRoundMark(wheelId, kind, refId, userId);
+  if (on) return placeRoundMark(wheelId, kind, refId, userId);
+  return removeRoundMark(wheelId, kind, refId, userId);
 }
 async function getRoundMarks(wheelId) {
   const db = await getDb();
@@ -3985,17 +4002,21 @@ var appRouter = router({
   }),
   // ─── Session (vetoes & votes) ─────────────────────────────────────────────────
   session: router({
-    veto: protectedProcedure.input(z2.object({ wheelId: z2.number(), restaurantId: z2.number() })).mutation(async ({ ctx, input }) => {
+    // `on` says what the person asked for — this mark on, or off — rather than
+    // "the other way round from whatever you have". The panel answers a tap
+    // before the server does, so a toggle would turn a retry, or a mark already
+    // changed on their other phone, into the opposite of what they are looking
+    // at. Left out only by a page loaded before `on` existed: those toggle.
+    veto: protectedProcedure.input(z2.object({ wheelId: z2.number(), restaurantId: z2.number(), on: z2.boolean().optional() })).mutation(async ({ ctx, input }) => {
       const isMember = await isWheelMember(input.wheelId, ctx.user.id);
       if (!isMember) throw new TRPCError3({ code: "FORBIDDEN" });
-      await toggleRoundMark(input.wheelId, "veto", input.restaurantId, ctx.user.id);
+      await setRoundMark(input.wheelId, "veto", input.restaurantId, ctx.user.id, input.on);
       return { success: true };
     }),
-    vote: protectedProcedure.input(z2.object({ wheelId: z2.number(), restaurantId: z2.number(), on: z2.literal(true).optional() })).mutation(async ({ ctx, input }) => {
+    vote: protectedProcedure.input(z2.object({ wheelId: z2.number(), restaurantId: z2.number(), on: z2.boolean().optional() })).mutation(async ({ ctx, input }) => {
       const isMember = await isWheelMember(input.wheelId, ctx.user.id);
       if (!isMember) throw new TRPCError3({ code: "FORBIDDEN" });
-      if (input.on) await placeRoundMark(input.wheelId, "vote", input.restaurantId, ctx.user.id);
-      else await toggleRoundMark(input.wheelId, "vote", input.restaurantId, ctx.user.id);
+      await setRoundMark(input.wheelId, "vote", input.restaurantId, ctx.user.id, input.on);
       return { success: true };
     }),
     // Today's votes and vetoes only. Anyone's "I don't eat" is theirs, and a
