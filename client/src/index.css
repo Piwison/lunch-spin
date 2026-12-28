@@ -95,9 +95,12 @@
 
 /* ── Light (default): warm paper ── */
 :root {
-  /* Ground. The app background is a gradient; --background carries its flat mid
-     stop so `bg-background` (a background-color) still resolves to something. */
-  --ground: linear-gradient(160deg, #f6f2ec 0%, #efe8df 55%, #e7ded2 100%);
+  /* Ground: a soft light behind the middle of the page that has run out before
+     it reaches any edge, so every edge IS --background. That is the point of it.
+     A browser paints its own strips above and below the page (the status bar, the
+     space behind iOS 26's floating toolbar) in the page's flat colour, and a
+     gradient still running at the edge meets them in a visible line. */
+  --ground: radial-gradient(130% 44% at 50% 44%, #f8f4ee 0%, #f5f0e9 45%, #efe8df 100%);
   --background: #efe8df;
   --paper: #fbf7f2;              /* text on accent; solid cards */
 
@@ -324,7 +327,8 @@
     rgb(255 255 255 / 0) 42%,
     oklch(from var(--brand) l c h / 0.07)
   );
-  --wheel-shadow: 0 24px 60px rgb(20 22 28 / 0.18);
+  /* Warm, like the paper it falls on: a cool shadow here reads as grey dirt. */
+  --wheel-shadow: 0 18px 44px rgb(84 58 38 / 0.17), 0 2px 8px rgb(84 58 38 / 0.07);
   --pane-win: oklch(from var(--brand) l c h / 0.22);
   --pane-win-edge: oklch(from var(--brand) l c h / 0.75);
 }
@@ -332,7 +336,7 @@
 /* ── Dark: same system at inverted value ──
    Persimmon is lifted so it holds its weight against charcoal. */
 .dark {
-  --ground: linear-gradient(160deg, #191b20 0%, #15171c 55%, #101216 100%);
+  --ground: radial-gradient(130% 44% at 50% 44%, #1c1f25 0%, #1a1c22 45%, #15171c 100%);
   --background: #15171c;
   --paper: #1e2127;
 
@@ -919,7 +923,46 @@
     }
   }
 
-  /* A bar that meets content on one edge only — the sticky app header. It has no
+  /* The app header. No bar: the controls stand on the page, and what scrolls up
+     under them dissolves into the paper before it gets there. It was a glass
+     strip, which over bare ground is only a paler rectangle (failure mode 29),
+     and its top edge drew a line against the status bar on every screen. */
+  .app-header {
+    position: sticky;
+    top: 0;
+    z-index: 30;
+    background-image: linear-gradient(
+      to bottom,
+      var(--background) 68%,
+      transparent
+    );
+  }
+
+  /* The dock ends 20px above the bottom of the page, and iOS 26 paints nothing
+     that is `position: fixed` below that — a longer shadow is cut off in a
+     straight line across the screen. This one has run out by then. */
+  .glass-bar--dock {
+    box-shadow:
+      inset 0 1px 0 var(--glass-inner-top),
+      inset 0 -1px 0 var(--glass-inner-bottom),
+      0 1px 2px rgb(20 22 28 / 0.08),
+      0 4px 14px rgb(20 22 28 / 0.09);
+  }
+
+  /* While the camera is in, the disc runs off the bottom of the page. It
+     dissolves in the strip under the dock instead of being cut there. Not behind
+     the dock: that is glass and needs the disc behind it (failure mode 31). */
+  .wheel-floor {
+    position: fixed;
+    inset: auto 0 0;
+    height: calc(var(--dock-floor) + 6px);
+    z-index: 30;
+    background-image: linear-gradient(to bottom, transparent, var(--background) 92%);
+    pointer-events: none;
+    transition: opacity var(--dur-windup) var(--ease-standard);
+  }
+
+  /* A bar that meets content on one edge only. It has no
      rim to catch light on three of its four sides, so the specular ring and the
      refracting ring are both dropped and the recipe keeps a single lit lip along
      the bottom edge, which is the only edge that exists. */

@@ -77,7 +77,7 @@ export function TabRail<Id extends string>({
   return (
     <div
       ref={trackRef}
-      className={`relative ${dock ? "w-full max-w-md flex" : "inline-flex"} items-center gap-1 glass-bar ${className ?? ""}`}
+      className={`relative ${dock ? "w-full max-w-md flex" : "inline-flex"} items-center gap-1 glass-bar ${dock ? "glass-bar--dock" : ""} ${className ?? ""}`}
       style={{ borderRadius: dock ? "var(--radius-sheet)" : "var(--radius-control)", padding: PAD }}
     >
       {box && (

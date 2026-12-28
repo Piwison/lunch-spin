@@ -1,6 +1,7 @@
 import { trpc } from "@/lib/trpc";
 import { copyText } from "@/lib/clipboard";
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { Plus, Globe, Lock, LogOut, Trash2, Share2, Copy, CopyPlus, Settings, MoreVertical, Check, ChevronDown, Star, MapPin, Users, Eye } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
@@ -54,6 +55,12 @@ interface WheelSelectorProps {
    * screen with no way into settings short of the switcher sheet's ⋮ (P1-J).
    */
   trailing?: React.ReactNode;
+  /**
+   * The place in the app header where the switcher stands below xl. It used to
+   * be a row of its own under the header, so a phone opened on two bars and two
+   * brand marks — 131px, a fifth of the page — before anything about lunch.
+   */
+  slot: HTMLElement | null;
   /**
    * Hide the switcher itself (rail and pill) while keeping the dialogs this
    * component owns. First run sets it: with zero wheels there is nothing to
@@ -235,6 +242,7 @@ export default function WheelSelector({
   onNewWheel,
   registerSettingsOpener,
   trailing,
+  slot,
   pickerHidden = false,
 }: WheelSelectorProps) {
   const { user } = useAuth();
@@ -654,22 +662,22 @@ export default function WheelSelector({
         </button>
       </aside>
 
-      {/* ── MOBILE — wheel-picker pill + bottom sheet ── */}
-      <div className={`${pickerHidden ? "hidden" : "flex xl:hidden"} px-3 pt-3 pb-1 flex-shrink-0 items-center gap-2`}>
+      {/* ── BELOW XL — the wheel's name as the page's title, and its switcher ── */}
+      {slot && !pickerHidden && createPortal(
+      <>
         <Sheet open={showSwitcher} onOpenChange={setShowSwitcher}>
           <SheetTrigger asChild>
             <button
-              className="flex-1 min-w-0 flex items-center gap-2.5 px-4 glass-bar text-left transition-transform active:scale-[var(--press-scale)]"
-              style={{ minHeight: 56, borderRadius: "var(--radius-control)" }}
+              className="min-w-0 min-h-11 flex items-center gap-2.5 rounded-control text-left transition-transform active:scale-[var(--press-scale)]"
             >
               <span
                 className={`w-7 h-7 rounded-full flex-shrink-0 ${selectedWheel ? "orb-wheel" : ""}`}
                 style={selectedWheel ? undefined : { background: "var(--border)" }}
               />
-              <span className="flex-1 truncate" style={{ fontSize: 16, fontWeight: 600, color: "var(--ink-warm)" }}>
+              <span className="type-section truncate" style={{ fontSize: 17, color: "var(--ink-warm)" }}>
                 {selectedWheel?.name ?? t("settings.selectWheel")}
               </span>
-              <ChevronDown size={16} className="text-muted-foreground flex-shrink-0" />
+              <ChevronDown size={16} className="text-muted-foreground flex-shrink-0 -ml-1" />
             </button>
           </SheetTrigger>
           <SheetContent
@@ -711,19 +719,21 @@ export default function WheelSelector({
             rules are things a teammate needs to be able to look up. Everything
             inside is read-only for them (see `canEdit`), and the dialog says so
             at the top. */}
+        <span className="flex-1" />
         {trailing}
         {selectedWheel && (
           <button
             onClick={() => openSettingsFor(selectedWheel)}
             aria-label={t("settings.open.aria")}
             title={isSelectedWheelOwner ? t("settings.open.title") : t("settings.open.viewOnlyTitle")}
-            className="flex-shrink-0 flex items-center justify-center glass-bar text-muted-foreground hover:text-foreground transition-transform active:scale-[var(--press-scale)]"
-            style={{ minHeight: 56, minWidth: 56, borderRadius: "var(--radius-control)" }}
+            className="flex-shrink-0 flex items-center justify-center size-11 rounded-full text-muted-foreground hover:text-foreground hover:bg-accent transition-colors active:scale-[var(--press-scale)]"
           >
             <Settings size={19} />
           </button>
         )}
-      </div>
+      </>,
+      slot,
+      )}
 
       {/* Create wheel dialog */}
       <Dialog open={showCreate} onOpenChange={setShowCreate}>

@@ -129,7 +129,6 @@ describe("recipes live in components, not call sites", () => {
     "components/WheelMembers.tsx": 1, // "here now" monogram
     "components/onboarding/PlaceCard.tsx": 1, // a ticked tile
     "pages/Home.tsx": 1, // feature-card icon tile
-    "pages/WheelApp.tsx": 1, // account monogram
   };
 
   it("no new hand-rolled persimmon fills", () => {

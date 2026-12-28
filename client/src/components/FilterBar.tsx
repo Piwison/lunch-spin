@@ -80,13 +80,9 @@ export const FilterTrigger = forwardRef<
     <button
       ref={ref}
       aria-label={activeCount > 0 ? t("wheel.filter.active", { n: activeCount }) : t("wheel.filter.label")}
-      className="relative flex-shrink-0 flex items-center justify-center glass-bar transition-transform active:scale-[var(--press-scale)]"
-      style={{
-        minHeight: 56,
-        minWidth: 56,
-        borderRadius: "var(--radius-control)",
-        color: activeCount > 0 ? "var(--brand-text)" : "var(--body-warm)",
-      }}
+      /* A glyph on the page, like the bell and the gear beside it. */
+      className="relative flex-shrink-0 flex items-center justify-center size-11 rounded-full hover:bg-accent transition-colors active:scale-[var(--press-scale)]"
+      style={{ color: activeCount > 0 ? "var(--brand-text)" : "var(--body-warm)" }}
       {...rest}
     >
       <SlidersHorizontal size={19} />
@@ -94,7 +90,7 @@ export const FilterTrigger = forwardRef<
           out of sight, this badge is the only thing telling you the wheel is
           filtered. */}
       {activeCount > 0 && (
-        <Badge className="absolute top-2 right-2">{activeCount}</Badge>
+        <Badge className="absolute top-0.5 right-0">{activeCount}</Badge>
       )}
     </button>
   );
