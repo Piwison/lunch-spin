@@ -57,6 +57,17 @@ interface SpinWheelProps {
   /** The result is up: the disc drops back and blurs behind the display type. */
   receded?: boolean;
   /**
+   * No camera: the wheel turns where it stands, at the size it stands.
+   *
+   * For the pages a visitor sees before signing in. There the push-in took a
+   * page they had been reading for ten seconds and filled the phone with one
+   * pale disc ("too big, oppressive"), and the result covered the hub it had
+   * been centred on. In place, nothing moves until there is a result; then
+   * `receded` lifts the disc just clear of the sheet, so the whole wheel and
+   * the pane that won stay in view above it.
+   */
+  inPlace?: boolean;
+  /**
    * Fires when a DIFFERENT pane arrives at the pointer — not every frame.
    *
    * The readout has to name whatever is under the pointer, including mid-spin,
@@ -141,6 +152,17 @@ const ZOOM_POINTER_Y = 44;
 const HUB_ZOOM_SCALE = 0.26;
 
 /**
+ * Where an `inPlace` wheel goes when its result is up: directly above the sheet
+ * when there is room, and never higher than the page's own header.
+ *
+ * The sheet is not measured. It mounts in the same commit this moves in, and a
+ * name on two lines only makes it cover a little more of the bottom of the
+ * disc, which is the half that has nothing to say once the wheel has stopped.
+ */
+const RESULT_SHEET_PX = 392;
+const RESULT_TOP_PX = 72;
+
+/**
  * The Ember wheel.
  *
  * Rendered as DOM rather than canvas. The disc is a conic-gradient, the labels
@@ -162,6 +184,7 @@ export default function SpinWheel({
   zoomed = false,
   winnerId = null,
   receded = false,
+  inPlace = false,
   onPointerIndexChange,
 }: SpinWheelProps) {
   const { t } = useLang();
@@ -273,6 +296,8 @@ export default function SpinWheel({
   const [zoomRun, setZoomRun] = useState(0);
   /** From the frame's top to the bottom of the page: where the zoomed disc ends. */
   const [toPageEnd, setToPageEnd] = useState(0);
+  /** The frame's top in the viewport, for an `inPlace` wheel's lift. */
+  const [frameTop, setFrameTop] = useState(0);
 
   useLayoutEffect(() => {
     const el = frameRef.current;
@@ -288,6 +313,7 @@ export default function SpinWheel({
       const { top } = el.getBoundingClientRect();
       setZoomRun(window.innerHeight - dockPx - ZOOM_CENTRE_INSET - (top + ZOOM_POINTER_Y));
       setToPageEnd(window.innerHeight - top);
+      setFrameTop(top);
     };
     measure();
     const ro = new ResizeObserver(measure);
@@ -298,8 +324,9 @@ export default function SpinWheel({
       window.removeEventListener("resize", measure);
     };
     // `zoomed` re-measures because the frame's own offset in the page changes
-    // when the CTA column below it fades out.
-  }, [zoomed]);
+    // when the CTA column below it fades out; `receded` because the page can be
+    // scrolled between the tap and the landing.
+  }, [zoomed, receded]);
 
   /**
    * The single write that turns the wheel.
@@ -624,10 +651,15 @@ export default function SpinWheel({
   const contactX = centerX;
   const contactY = 0;
   const discLeft = centerX - discPx / 2;
-  const active = zoomed && !reducedMotion;
+  const active = zoomed && !reducedMotion && !inPlace;
+  const lift =
+    inPlace && receded && !reducedMotion
+      ? Math.max(RESULT_TOP_PX, Math.min(frameTop, window.innerHeight - RESULT_SHEET_PX - discPx)) - frameTop
+      : 0;
+  const dropBack = receded && !reducedMotion && !inPlace;
   // The recede is applied outermost so it moves the whole camera back rather
   // than fighting the zoom's transform-origin at the pointer.
-  const recede = receded && !reducedMotion ? "translateY(52px) scale(0.94) " : "";
+  const recede = dropBack ? "translateY(52px) scale(0.94) " : lift ? `translateY(${lift}px)` : "";
   // One transform: park the contact point at (frame centre, ZOOM_POINTER_Y) and
   // scale about it. No rotation — see POINTER_DEG.
   const camera = active
@@ -727,7 +759,7 @@ export default function SpinWheel({
         // its floating toolbar, and nothing fixed can cover it, so the disc ran
         // on there below the fade and stopped dead at the browser's own edge.
         clipPath:
-          zoomed && !reducedMotion && toPageEnd > discPx
+          active && toPageEnd > discPx
             ? `inset(-100vh -100vw ${Math.round(discPx - toPageEnd)}px)`
             : undefined,
         // No mask either. It existed to feather the hard edge the clip left on
@@ -757,8 +789,8 @@ export default function SpinWheel({
               // sheet floating on bare ground with nothing to refract — the
               // exact reason the glass read flat. It is the sheet's material
               // now, so it stays legibly present behind it.
-              filter: receded && !reducedMotion ? "blur(7px)" : "none",
-              opacity: receded && !reducedMotion ? 0.72 : 1,
+              filter: dropBack ? "blur(7px)" : "none",
+              opacity: dropBack ? 0.72 : 1,
               transition:
                 "transform var(--dur-zoom) var(--ease-zoom), filter var(--dur-recede) var(--ease-standard), opacity var(--dur-recede) var(--ease-standard)",
               willChange: active ? "transform" : undefined,
@@ -1048,14 +1080,14 @@ export default function SpinWheel({
           <div
             className="absolute z-20"
             style={{
-              opacity: receded ? 0 : 1,
+              opacity: dropBack ? 0 : 1,
               // 32x30, apex DOWN, biting into the top rim rather than floating
               // above it — that overlap is what frees the disc to use the full
               // frame width instead of reserving a gutter for the pointer. It
               // does not move between rest and zoom on the x axis at all; only
               // the y slides down to the zoomed reading line.
               left: contactX,
-              top: active ? ZOOM_POINTER_Y : contactY + 9 * metrics.scale,
+              top: active ? ZOOM_POINTER_Y : contactY + 9 * metrics.scale + lift,
               transform: "translate(-50%, -50%)",
               transition:
                 "left var(--dur-zoom) var(--ease-zoom), top var(--dur-zoom) var(--ease-zoom), opacity var(--dur-recede) var(--ease-standard)",

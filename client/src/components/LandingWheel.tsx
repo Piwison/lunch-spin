@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
-import { pickWinner } from "@shared/pick";
+import { pickWinner, rememberPick, stillInPlay } from "@shared/pick";
 import { MAX_DEMO_NAME, isDuplicateName, userAddedNames } from "@shared/demoDraft";
 import { DEMO_PLACES } from "@/i18n/dict";
 import SpinWheel, { type WheelSegment } from "@/components/SpinWheel";
+import SkippingNote from "@/components/SkippingNote";
 import WinnerSurface from "@/components/WinnerSurface";
 import { useReducedMotion } from "@/hooks/useReducedMotion";
 import { useLang } from "@/i18n";
@@ -53,7 +54,13 @@ interface DemoPlace {
 
 export default function LandingWheel({
   onSaveIntent,
+  onTypedChange,
+  onResultChange,
 }: {
+  /** The places typed so far, so any sign-in on the page can keep them. */
+  onTypedChange?: (typed: string[]) => void;
+  /** A result is up, or no longer is: the wheel moves over the hero for it. */
+  onResultChange?: (open: boolean) => void;
   /** Called with the places the visitor TYPED (never the seed) — see shared/demoDraft. */
   onSaveIntent?: (typed: string[]) => void;
 }) {
@@ -72,6 +79,9 @@ export default function LandingWheel({
   const [targetId, setTargetId] = useState<number | null>(null);
   const [result, setResult] = useState<WheelSegment | null>(null);
   const [showResult, setShowResult] = useState(false);
+  // What this page has already come up with. State and nothing more, so a
+  // refresh forgets it (the owner's rule, shared/pick).
+  const [picked, setPicked] = useState<number[]>([]);
   // "Sounds good" on a demo spin is the moment the visitor has decided they
   // like the thing — so that is where the sign-in ask goes, as its own dialog,
   // rather than only as a link under the result they may never read.
@@ -81,11 +91,16 @@ export default function LandingWheel({
   // Someone who typed their own places keeps them.
   const seededRef = useRef(true);
   useEffect(() => {
-    if (seededRef.current) setPlaces(seed(demoPlaces));
+    if (!seededRef.current) return;
+    setPlaces(seed(demoPlaces));
+    setPicked([]);
   }, [demoPlaces]);
 
   const names = places.map((p) => p.name);
-  const segments: WheelSegment[] = places.map((p) => ({
+  const ids = places.map((p) => p.id);
+  const inPlay = new Set(stillInPlay(ids, picked));
+  const skipping = places.length - inPlay.size;
+  const segments: WheelSegment[] = places.filter((p) => inPlay.has(p.id)).map((p) => ({
     id: p.id,
     label: p.name,
     // Unused by the Ember wheel (colourless glass); required by the type.
@@ -94,18 +109,18 @@ export default function LandingWheel({
 
   const canSpin = places.length >= MIN_PLACES;
 
-  // The camera pushes into the wheel from the first frame of a spin until the
-  // result is dismissed, and the zoomed disc runs straight through everything
-  // under it. Those controls are GONE for that window, not merely faded — a
-  // half-faded Spin button showing through the middle of the disc reads as a
-  // rendering fault (the same call WheelApp makes; measured here first as
-  // exactly that). Reduced motion has no camera, so nothing needs to leave.
-  const cameraIn = (isSpinning || showResult) && !reducedMotion;
-  const goneWhileZoomed: CSSProperties = {
-    opacity: cameraIn ? 0 : 1,
-    pointerEvents: cameraIn ? "none" : undefined,
-    transition: "opacity var(--dur-windup) var(--ease-standard)",
+  // The wheel turns where it stands (SpinWheel `inPlace`), so nothing around it
+  // leaves for the spin. The result does take the page over: the disc lifts
+  // clear of the sheet, across the hero, and what it would cross — the hero, in
+  // Home, and these controls — is gone for as long as it is up. Reduced motion
+  // has no lift, so nothing needs to leave.
+  const resultUp = showResult && !reducedMotion;
+  const goneForResult: CSSProperties = {
+    opacity: resultUp ? 0 : 1,
+    pointerEvents: resultUp ? "none" : undefined,
+    transition: "opacity var(--dur-recede) var(--ease-standard)",
   };
+  useEffect(() => onResultChange?.(resultUp), [resultUp, onResultChange]);
 
   const spin = () => {
     if (isSpinning || !canSpin) return;
@@ -116,7 +131,7 @@ export default function LandingWheel({
     // minimum free spin and fixed stop as a real one (shared/wheelGeometry
     // `planLanding`), so a client-side pick does not make the demo spin
     // shorter than the real thing.
-    setTargetId(pickWinner(places.map((p) => p.id)));
+    setTargetId(pickWinner(segments.map((s) => s.id)));
     setIsSpinning(true);
   };
 
@@ -125,6 +140,7 @@ export default function LandingWheel({
     setTargetId(null);
     setResult(segment);
     setShowResult(true);
+    setPicked((prev) => rememberPick(ids, prev, segment.id));
   };
 
   const respin = () => {
@@ -138,6 +154,7 @@ export default function LandingWheel({
   const draftIsDuplicate = draft.trim() !== "" && isDuplicateName(draft, names);
   const full = places.length >= MAX_PLACES;
   const typed = userAddedNames(names, ALL_SEEDS);
+  useEffect(() => onTypedChange?.(typed));
 
   const addPlace = () => {
     const name = draft.trim();
@@ -177,15 +194,11 @@ export default function LandingWheel({
           targetId={targetId}
           zoomed={isSpinning || showResult}
           winnerId={result?.id ?? null}
-          // No recede on this page (owner's pick, 2026-09-23). In the app the
-          // camera parks the disc centre above the dock, so the receded winning
-          // pane fills the top half; here the disc sits under the hero at ~2x,
-          // and a pale disc blurred on pale ground left that half empty. Kept
-          // sharp, the top half shows the pointer resting on the won pane.
-          receded={false}
+          receded={showResult}
+          inPlace
         />
 
-        <div className="w-full flex flex-col items-center gap-3" style={{ maxWidth: 390, ...goneWhileZoomed }}>
+        <div className="w-full flex flex-col items-center gap-3" style={{ maxWidth: 390, ...goneForResult }}>
           {/* font-semibold: see the landing page's final call to action. */}
           <Button type="button" onClick={spin} disabled={!canSpin || isSpinning} className="w-full px-9 font-semibold">
             {isSpinning ? t("demo.spinning") : result ? t("demo.again") : t("demo.spin")}
@@ -196,11 +209,13 @@ export default function LandingWheel({
               {t("demo.needTwo")}
             </p>
           )}
+
+          {skipping > 0 && <SkippingNote count={skipping} onPutBack={() => setPicked([])} disabled={isSpinning} />}
         </div>
       </div>
 
       {/* ── Places ─────────────────────────────────────────────────────────── */}
-      <div className="flex-1 w-full min-w-0" style={goneWhileZoomed}>
+      <div className="flex-1 w-full min-w-0" style={goneForResult}>
         {/* The try-hint heads the list it is about — beside the wheel from lg,
             under Spin on a phone. It used to sit above the disc, where it cost
             the 45-68px that kept Spin off the first screen. */}
@@ -222,6 +237,7 @@ export default function LandingWheel({
               <span
                 className="inline-flex items-center gap-1.5 pl-3 pr-1.5 py-1.5 type-meta"
                 style={{
+                  opacity: inPlay.has(p.id) ? 1 : 0.55,
                   borderRadius: "var(--radius-chip)",
                   background: "var(--paper)",
                   color: "var(--body-warm)",
@@ -229,6 +245,7 @@ export default function LandingWheel({
                 }}
               >
                 {p.name}
+                {!inPlay.has(p.id) && <span className="sr-only">{t("demo.skipped")}</span>}
                 {/* A real 44×44 box (the mobile target), pulled back into
                     the chip by negative margins so the chip stays compact
                     and only the × glyph is visible. */}
