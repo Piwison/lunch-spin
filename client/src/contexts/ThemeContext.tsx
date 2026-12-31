@@ -40,8 +40,7 @@ export function ThemeProvider({
   useEffect(() => {
     const root = document.documentElement;
     root.classList.toggle("dark", theme === "dark");
-    if (switchable) localStorage.setItem(STORAGE_KEY, theme);
-  }, [theme, switchable]);
+  }, [theme]);
 
   // Until the user picks explicitly, keep following OS changes live.
   useEffect(() => {
@@ -54,7 +53,14 @@ export function ThemeProvider({
     return () => mq.removeEventListener("change", onChange);
   }, [switchable]);
 
-  const toggleTheme = () => setTheme((prev) => (prev === "light" ? "dark" : "light"));
+  // Only a choice is stored. Storing the first-load theme too turned "whatever
+  // the OS was that day" into an explicit choice, and the landing page no longer
+  // has the switch to undo it with.
+  const toggleTheme = () => {
+    const next = theme === "light" ? "dark" : "light";
+    setTheme(next);
+    if (switchable) localStorage.setItem(STORAGE_KEY, next);
+  };
 
   return (
     <ThemeContext.Provider value={{ theme, toggleTheme, switchable }}>

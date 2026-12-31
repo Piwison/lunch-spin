@@ -1,3 +1,5 @@
+import { safePlaceLink } from "./placeLink";
+
 /**
  * Public (guest) projections for wheels & restaurants.
  *
@@ -61,7 +63,7 @@ export function toPublicRestaurant(r: {
     id: r.id,
     name: r.name,
     notes: r.notes,
-    mapUrl: r.mapUrl,
+    mapUrl: safePlaceLink(r.mapUrl),
     tags: r.tags.map((t) => ({ id: t.id, name: t.name, color: t.color, category: t.category })),
   };
 }

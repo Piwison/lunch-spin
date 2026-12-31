@@ -85,6 +85,8 @@ export const zh = {
   "settings.rules.exclusion": "幾天內不重複",
   "settings.rules.fairness": "公平模式",
   "settings.rules.rotate": "輪流換口味",
+  "settings.rules.voting": "今天的投票",
+  "settings.rules.votingDesc": "成員可以按「想吃」或「今天不要」，想吃的店更容易轉到。",
   "settings.distance.mode": "顯示步行時間",
   "settings.distance.desc": "顯示從指定起點到每家店的步行時間。",
   "settings.distance.sharedDesc":
@@ -207,6 +209,9 @@ export const en: Record<keyof typeof zh, string> = {
   "settings.rules.exclusion": "Skip recently-spun for",
   "settings.rules.fairness": "Fairness mode",
   "settings.rules.rotate": "Rotate cuisines",
+  "settings.rules.voting": "Daily votes",
+  "settings.rules.votingDesc":
+    "Members can tap “Want it” or “Not today”. Wanted places come up more often.",
   "settings.distance.mode": "Distance mode",
   "settings.distance.desc":
     "Shows walking time from one point to every restaurant.",

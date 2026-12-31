@@ -47,6 +47,9 @@ export const wheels = mysqlTable("wheels", {
   fairnessMode: boolean("fairnessMode").default(false).notNull(),
   // Rotate cuisines: damp recently-picked cuisines, boost neglected ones.
   rotateCuisines: boolean("rotateCuisines").default(false).notNull(),
+  // Members can vote "want it" / "not today" on a shared wheel. The owner's
+  // switch; on by default because every team had it before there was one.
+  votingEnabled: boolean("votingEnabled").default(true).notNull(),
   // Distance mode: one shared origin ("Office / meeting point" on shared
   // wheels), off by default and fully optional. Walking time to each
   // restaurant is computed from this point, not per-member.

@@ -1,19 +1,29 @@
 import BrandLoader from "@/components/BrandLoader";
 import SpinWheel, { WheelSegment } from "@/components/SpinWheel";
+import SkippingNote from "@/components/SkippingNote";
 import WinnerSurface from "@/components/WinnerSurface";
 import { getLoginUrl } from "@/const";
 import { segmentColor } from "@/lib/palette";
 import { primaryTag } from "@shared/primaryTag";
 import { trpc } from "@/lib/trpc";
-import { pickWinner } from "@shared/pick";
+import { directionsUrl } from "@shared/placeLink";
+import { pickWinner, rememberPick, stillInPlay } from "@shared/pick";
 import { shouldPromptSignup } from "@shared/onboarding";
 import { copyIntentUrl } from "@shared/copyIntent";
 import { ArrowRight, CopyPlus, Sparkles, Utensils } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { useParams } from "wouter";
 import { useLang } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { useReducedMotion } from "@/hooks/useReducedMotion";
+
+/**
+ * What each public wheel has already come up with, by wheel id. A plain module
+ * variable, so it outlives going back to the landing page and dies with a
+ * refresh — which is exactly how long the owner wants it to last.
+ */
+const pickedByWheel = new Map<number, number[]>();
 
 /**
  * Guest (no sign-in) wheel view at /w/:wheelId.
@@ -27,6 +37,7 @@ import { cn } from "@/lib/utils";
  */
 export default function GuestWheel() {
   const { t } = useLang();
+  const reducedMotion = useReducedMotion();
   const params = useParams<{ wheelId?: string }>();
   const wheelId = params.wheelId ? parseInt(params.wheelId) : NaN;
   const validId = Number.isFinite(wheelId);
@@ -47,17 +58,22 @@ export default function GuestWheel() {
   // Client-only counter — gates the post-spin conversion CTA (decision 1b).
   const [spinCount, setSpinCount] = useState(0);
 
+  const [picked, setPickedState] = useState<number[]>(() => pickedByWheel.get(wheelId) ?? []);
+  const setPicked = (next: number[]) => {
+    pickedByWheel.set(wheelId, next);
+    setPickedState(next);
+  };
+
   const restaurants = entryQuery.data?.restaurants;
 
-  const segments: WheelSegment[] = useMemo(
-    () =>
-      (restaurants ?? []).map((r, i) => ({
-        id: r.id,
-        label: r.name,
-        color: segmentColor(primaryTag(r)?.color, i),
-      })),
-    [restaurants],
-  );
+  const ids = useMemo(() => (restaurants ?? []).map((r) => r.id), [restaurants]);
+  const segments: WheelSegment[] = useMemo(() => {
+    const inPlay = new Set(stillInPlay(ids, picked));
+    return (restaurants ?? [])
+      .map((r, i) => ({ id: r.id, label: r.name, color: segmentColor(primaryTag(r)?.color, i) }))
+      .filter((s) => inPlay.has(s.id));
+  }, [restaurants, ids, picked]);
+  const skipping = ids.length - segments.length;
 
   const handleSpin = () => {
     if (isSpinning || segments.length === 0) return;
@@ -74,6 +90,7 @@ export default function GuestWheel() {
     setShowResult(true);
     setTargetId(null);
     setSpinCount((c) => c + 1);
+    setPicked(rememberPick(ids, picked, segment.id));
   };
 
   const handleReSpin = () => {
@@ -91,9 +108,8 @@ export default function GuestWheel() {
   }, [showResult]);
 
   const openDirections = (segment: WheelSegment) => {
-    const saved = restaurants?.find((r) => r.id === segment.id)?.mapUrl?.trim();
-    const url = saved || `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(segment.label)}`;
-    window.open(url, "_blank", "noopener,noreferrer");
+    const saved = restaurants?.find((r) => r.id === segment.id)?.mapUrl;
+    window.open(directionsUrl(segment.label, saved), "_blank", "noopener,noreferrer");
   };
 
   // ── Loading ────────────────────────────────────────────────────────────────
@@ -125,6 +141,15 @@ export default function GuestWheel() {
 
   const wheel = entryQuery.data!.wheel;
 
+  // The disc lifts clear of the result sheet, across the title (SpinWheel
+  // `inPlace`), so what it would cross leaves while the result is up.
+  const resultUp = showResult && !reducedMotion;
+  const underResult: CSSProperties = {
+    opacity: resultUp ? 0 : 1,
+    pointerEvents: resultUp ? "none" : undefined,
+    transition: "opacity var(--dur-recede) var(--ease-standard)",
+  };
+
   return (
     <Shell>
       <div className="w-full max-w-md mx-auto flex flex-col items-center gap-6 pt-4 pb-10 px-4">
@@ -138,7 +163,7 @@ export default function GuestWheel() {
         </a>
 
         {/* Header */}
-        <div className="text-center">
+        <div className="text-center" style={underResult}>
           <div
             className="type-eyebrow inline-flex items-center gap-1.5 px-3 py-1.5 mb-3"
             style={{
@@ -178,6 +203,7 @@ export default function GuestWheel() {
               zoomed={isSpinning || showResult}
               winnerId={spinResult?.id ?? null}
               receded={showResult}
+              inPlace
             />
 
             <Button
@@ -186,13 +212,19 @@ export default function GuestWheel() {
               // While the wheel turns the action is spent, not merely unavailable:
               // it goes grey rather than pale persimmon.
               className={cn("px-12 min-w-45", isSpinning && "bg-none bg-muted text-body-warm")}
+              style={underResult}
             >
               {isSpinning ? t("app.guest.spinning") : t("app.guest.spin")}
             </Button>
 
-            <p className="type-meta text-muted-foreground">
+            <p className="type-meta text-muted-foreground" style={underResult}>
               {t(segments.length === 1 ? "app.guest.count.one" : "app.guest.count.other", { n: segments.length })}
             </p>
+            {skipping > 0 && (
+              <div style={underResult}>
+                <SkippingNote count={skipping} onPutBack={() => setPicked([])} disabled={isSpinning} />
+              </div>
+            )}
           </>
         )}
 
@@ -201,7 +233,7 @@ export default function GuestWheel() {
             "make your own": same destination, already filled in with places a
             real team eats at. Starting from an empty wheel stays available
             underneath for anyone who wants it. */}
-        <div className="mt-4 w-full flex flex-col items-center gap-3">
+        <div className="mt-4 w-full flex flex-col items-center gap-3" style={underResult}>
           <CopyWheelCta wheelId={wheelId} />
           <a
             href={getLoginUrl()}

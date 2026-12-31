@@ -1149,13 +1149,12 @@
   to   { stroke-dasharray: 1; stroke-dashoffset: 0; }
 }
 @layer components {
-  .mark-pop { animation: onb-pop 260ms var(--ease-settle) backwards; }
   .land-late { animation: fade-in 260ms ease-out 160ms backwards; }
   .check-draw path { animation: check-draw 320ms var(--ease-standard) backwards; }
   .land-late .check-draw path { animation-delay: 240ms; }
 
   @media (prefers-reduced-motion: reduce) {
-    .mark-pop, .land-late, .check-draw path { animation: none !important; }
+    .land-late, .check-draw path { animation: none !important; }
   }
 }
 

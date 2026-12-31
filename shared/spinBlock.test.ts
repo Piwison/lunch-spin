@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { diagnoseSpinBlock, type SpinBlockInput } from "./spinBlock";
+import { diagnoseSpinBlock, roundPlaces, type SpinBlockInput, type SpinBlockRestaurant } from "./spinBlock";
 
 type R = SpinBlockInput["restaurants"][number];
 
@@ -154,5 +154,40 @@ describe("diagnoseSpinBlock", () => {
       vetoedIds: [3],
     });
     expect(d.counts).toEqual({ excluded: 1, filtered: 0, closed: 1, closingSoon: 0, round: 1, diet: 0 });
+  });
+});
+
+describe("roundPlaces", () => {
+  const place = (id: number, over: Partial<SpinBlockRestaurant> = {}): SpinBlockRestaurant => ({
+    id, isExcluded: false, openStatus: "open", walkSeconds: 60, tags: [], ...over,
+  });
+  const input = {
+    restaurants: [
+      place(1),
+      place(2),
+      place(3, { isExcluded: true, openStatus: "closed" }),
+      place(4, { tags: [{ id: 9 }] }),
+      place(5, { openStatus: "closed" }),
+      place(6, { tooLate: true }),
+      place(7, { walkSeconds: 3000 }),
+    ],
+    selectedTagIds: [],
+    maxWalkMinutes: 10,
+    vetoedIds: [2],
+    dietaryTagIds: [9],
+  };
+  it("lists what can be voted on, vetoed places included so the veto can be undone", () => {
+    expect(roundPlaces(input).rows).toEqual([1, 2]);
+  });
+  it("gives each skipped place one reason, the one that can be undone first", () => {
+    expect(roundPlaces(input).skipped).toEqual([
+      { id: 3, why: "excluded" },
+      { id: 4, why: "diet" },
+      { id: 5, why: "closed" },
+      { id: 6, why: "closingSoon" },
+    ]);
+  });
+  it("counts what the viewer's own filter hides", () => {
+    expect(roundPlaces(input).filtered).toBe(1);
   });
 });

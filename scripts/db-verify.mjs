@@ -20,6 +20,7 @@ const EXPECTED = [
   ["0018", "SHOW COLUMNS FROM restaurants LIKE 'googleRatingCount'"],
   ["0018", "SHOW COLUMNS FROM spin_history LIKE 'skipped'"],
   ["0018", "SHOW COLUMNS FROM round_marks LIKE 'createdAt'"],
+  ["0019", "SHOW COLUMNS FROM wheels LIKE 'votingEnabled'"],
 ];
 
 const raw = process.env.DATABASE_URL ?? "";

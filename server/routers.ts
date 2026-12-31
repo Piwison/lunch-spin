@@ -7,10 +7,11 @@ import { systemRouter } from "./_core/systemRouter";
 import { protectedProcedure, publicProcedure, router } from "./_core/trpc";
 import { parseRestaurantList } from "@shared/import";
 import { toPublicRestaurant, toPublicWheel } from "@shared/publicWheel";
-import { pickWinner } from "@shared/pick";
-import { applyCuisineRotation, computeWeights, pickWeighted, type Weighted } from "@shared/weight";
+import { safePlaceLink } from "@shared/placeLink";
+import { placeWeights } from "@shared/odds";
+import { pickWeighted } from "@shared/weight";
 import { applyVoteWeights, dietaryForPresent, excludedDietaryTagIds, vetoedIds, voteCounts } from "@shared/session";
-import { applyStarWeights, averageMapFromRows, clampStars, summarizeRatings } from "@shared/restaurantRating";
+import { averageMapFromRows, clampStars, summarizeRatings } from "@shared/restaurantRating";
 import { buildTasteProfile } from "@shared/tasteProfile";
 import { hoursView } from "@shared/openHours";
 import { SPIN_REVEAL_DELAY_MS } from "@shared/wheelGeometry";
@@ -19,7 +20,7 @@ import { deriveAreaName, wheelNameForArea } from "@shared/areaName";
 import { classifyPlacesStatus } from "@shared/placesError";
 import { MAX_SEGMENTS } from "@shared/nearby";
 import { activePresence, buildSessionState } from "@shared/realtimeState";
-import { bySpinOrder, lunchStats, startOfTaipeiDay, todaysLunches, type PlaceLunches } from "@shared/lunch";
+import { bySpinOrder, lunchStats, startOfTaipeiDay, todaysLunches } from "@shared/lunch";
 import { DEFAULT_RADIUS_M, rankNearby } from "@shared/nearby";
 import { CANDIDATE_POOL, isCandidate } from "@shared/candidates";
 import { mergeExtraNames } from "@shared/demoDraft";
@@ -134,6 +135,15 @@ function todayView(rows: Awaited<ReturnType<typeof getSpinsSince>>, now: Date, v
 // Kept ≥ 2.5× the client's ~10s ping interval so one dropped beat doesn't flicker.
 const PRESENCE_TTL_MS = 25_000;
 
+/** A restaurant's link: a map or a restaurant site we know, or nothing. */
+const placeLinkSchema = z
+  .string()
+  .max(512)
+  .nullable()
+  .optional()
+  .refine((v) => !v?.trim() || safePlaceLink(v) !== null, "Link must go to a known map or restaurant site")
+  .transform(safePlaceLink);
+
 /** A place the client picked out of a nearby search, ready to persist. */
 const nearbyPlaceSchema = z.object({
   placeId: z.string().min(1).max(256),
@@ -143,7 +153,7 @@ const nearbyPlaceSchema = z.object({
   address: z.string().max(512).nullable(),
   priceLevel: z.number().int().min(1).max(4).nullable(),
   cuisine: z.string().max(64).nullable(),
-  mapUrl: z.string().max(512).nullable().optional(),
+  mapUrl: placeLinkSchema,
   // Google's rating and review count from the same search result — stored for
   // display (the team's own stars are what weight a spin).
   rating: z.number().min(1).max(5).nullable().optional(),
@@ -232,6 +242,38 @@ async function addNearbyPlaces(
   ]);
 
   return { added: rows.length, duplicates, ids: rows.map((r) => r.id) };
+}
+
+/** The rows a pick is weighed from, handed to the one place that does the weighing. */
+function wheelWeights(
+  wheel: { fairnessMode: boolean; rotateCuisines: boolean },
+  rests: Awaited<ReturnType<typeof getRestaurantsByWheel>>,
+  ratingRows: Awaited<ReturnType<typeof getWheelRatingRows>>,
+  spinFacts: Awaited<ReturnType<typeof getSpinFacts>> | undefined,
+  ids: readonly number[],
+  now: Date,
+) {
+  const lastLunchAt = new Map<number, Date>();
+  if (spinFacts) lunchStats(spinFacts).byRestaurant.forEach((l, id) => lastLunchAt.set(id, l.lastLunchAt));
+  return placeWeights({
+    ids,
+    fairness: wheel.fairnessMode,
+    rotate: wheel.rotateCuisines,
+    lastLunchAt,
+    cuisineOf: new Map(rests.map((r) => [r.id, r.tags.find((t) => t.category === "cuisine")?.id ?? null])),
+    averages: averageMapFromRows(ratingRows),
+    now,
+  });
+}
+
+/** A member of a wheel whose owner has voting on, or the call ends here. */
+async function requireVoting(wheelId: number, userId: number): Promise<void> {
+  const [wheel, isMember] = await Promise.all([getWheelById(wheelId), isWheelMember(wheelId, userId)]);
+  if (!wheel) throw new TRPCError({ code: "NOT_FOUND" });
+  if (!isMember) throw new TRPCError({ code: "FORBIDDEN" });
+  if (!wheel.isShared || !wheel.votingEnabled) {
+    throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Voting is off on this wheel" });
+  }
 }
 
 export const appRouter = router({
@@ -625,7 +667,7 @@ export const appRouter = router({
         // their wheel was worth copying, and it is deliberately NOT a foreign
         // key — nothing in this schema is — so deleting either wheel leaves the
         // other intact and the count simply stops finding it.
-        await updateWheel(newId, { sourceWheelId: input.id });
+        await updateWheel(newId, { sourceWheelId: input.id, votingEnabled: source.votingEnabled });
         const copied = await copyWheelRestaurants(input.id, newId, ctx.user.id, { copyWalkSeconds: sameOrigin });
         return { id: newId, name, restaurants: copied };
       }),
@@ -653,6 +695,7 @@ export const appRouter = router({
         exclusionDays: z.number().int().min(0).max(30).optional(),
         fairnessMode: z.boolean().optional(),
         rotateCuisines: z.boolean().optional(),
+        votingEnabled: z.boolean().optional(),
       }))
       .mutation(async ({ ctx, input }) => {
         const wheel = await getWheelById(input.id);
@@ -671,6 +714,7 @@ export const appRouter = router({
           exclusionDays: input.exclusionDays,
           fairnessMode: input.fairnessMode,
           rotateCuisines: input.rotateCuisines,
+          votingEnabled: input.votingEnabled,
         });
         // Resolved token after this update: freshly generated, or whatever the
         // wheel already had (covers re-enabling sharing that still has an old
@@ -877,7 +921,7 @@ export const appRouter = router({
         name: z.string().min(1).max(128),
         notes: z.string().max(500).nullable(),
         tagIds: z.array(z.number()),
-        mapUrl: z.string().max(512).nullable().optional(),
+        mapUrl: placeLinkSchema,
         // When the name came from "Look up" on a pasted Maps link, the client
         // passes the resolved place id through. Storing it is what lets opening
         // hours (and later detail refreshes) work for hand-added restaurants —
@@ -926,7 +970,7 @@ export const appRouter = router({
       }),
 
     update: protectedProcedure
-      .input(z.object({ id: z.number(), name: z.string().min(1).max(128), notes: z.string().max(500).nullable(), tagIds: z.array(z.number()), mapUrl: z.string().max(512).nullable().optional() }))
+      .input(z.object({ id: z.number(), name: z.string().min(1).max(128), notes: z.string().max(500).nullable(), tagIds: z.array(z.number()), mapUrl: placeLinkSchema }))
       .mutation(async ({ ctx, input }) => {
         const restaurant = await getRestaurantById(input.id);
         if (!restaurant) throw new TRPCError({ code: "NOT_FOUND" });
@@ -1299,6 +1343,27 @@ export const appRouter = router({
   // ─── Spins ───────────────────────────────────────────────────────────────────
 
   spins: router({
+    // What each place weighs before today's votes, and why, for the "This round"
+    // panel. Every place on the wheel: which of them are in play, and the votes,
+    // change under the panel while it is open, and it works those in itself
+    // (shared/odds `roundOdds`). Asked for only when the panel opens.
+    weights: protectedProcedure
+      .input(z.object({ wheelId: z.number() }))
+      .query(async ({ ctx, input }) => {
+        const [wheel, isMember] = await Promise.all([
+          getWheelById(input.wheelId),
+          isWheelMember(input.wheelId, ctx.user.id),
+        ]);
+        if (!wheel) throw new TRPCError({ code: "NOT_FOUND" });
+        if (!isMember) throw new TRPCError({ code: "FORBIDDEN" });
+        const [rests, ratingRows, spinFacts] = await Promise.all([
+          getRestaurantsByWheel(input.wheelId),
+          getWheelRatingRows(input.wheelId),
+          wheel.fairnessMode || wheel.rotateCuisines ? getSpinFacts(input.wheelId) : undefined,
+        ]);
+        return wheelWeights(wheel, rests, ratingRows, spinFacts, rests.map((r) => r.id), new Date());
+      }),
+
     // Server-authoritative spin: the server picks the winner among the eligible
     // restaurants and records it, so a shared wheel can't be tampered with from
     // the client. The candidate ids are the restaurants currently on the
@@ -1396,48 +1461,11 @@ export const appRouter = router({
           });
         }
 
-        // Base weights: fairness mode favours neglected spots, else uniform.
-        // Cuisine rotation, past ratings, and votes then bias the spin on top.
-        // A plain wheel with no signals stays a uniform pick.
-        const votes = voteCounts(session);
-        const hasVotes = votes.size > 0;
-        // Persistent preference: each restaurant's team average star rating.
-        const ratings = averageMapFromRows(ratingRows);
-        const hasRatings = ratings.size > 0;
-        let restaurantId: number;
-        if (wheel.fairnessMode || wheel.rotateCuisines || hasVotes || hasRatings) {
-          const lunches = spinFacts ? lunchStats(spinFacts).byRestaurant : new Map<number, PlaceLunches>();
-          let base: Weighted[];
-          if (wheel.fairnessMode) {
-            base = computeWeights(
-              eligible.map((id) => ({ restaurantId: id, lastPickedAt: lunches.get(id)?.lastLunchAt ?? null })),
-            );
-          } else {
-            base = eligible.map((id) => ({ restaurantId: id, weight: 1 }));
-          }
-          if (wheel.rotateCuisines) {
-            // Each restaurant's cuisine, and when the team last had lunch in it.
-            const cuisineOf = new Map(rests.map((r) => [r.id, r.tags.find((t) => t.category === "cuisine")?.id ?? null]));
-            const cuisineLastPicked = new Map<number, Date>();
-            lunches.forEach(({ lastLunchAt }, restaurantId) => {
-              const c = cuisineOf.get(restaurantId);
-              if (c == null) return;
-              const cur = cuisineLastPicked.get(c);
-              if (!cur || lastLunchAt > cur) cuisineLastPicked.set(c, lastLunchAt);
-            });
-            base = applyCuisineRotation(
-              base,
-              eligible.map((id) => ({ restaurantId: id, cuisineId: cuisineOf.get(id) ?? null })),
-              cuisineLastPicked,
-            );
-          }
-          // Ratings are a persistent preference; votes are the live round signal
-          // and apply last so a team can still override a low-rated place this round.
-          base = applyStarWeights(base, ratings);
-          restaurantId = pickWeighted(applyVoteWeights(base, votes));
-        } else {
-          restaurantId = pickWinner(eligible);
-        }
+        // Fairness, cuisine rotation and the team's stars, then today's votes on
+        // top, so a team can still have a low-rated place this once. A plain
+        // wheel with no signals weighs every place the same.
+        const base = wheelWeights(wheel, rests, ratingRows, spinFacts, eligible, now);
+        const restaurantId = pickWeighted(applyVoteWeights(base, voteCounts(session)));
         // Wave C. The spin is persisted; other members pick it up via
         // wheels.realtime. Votes belong to the round that just resolved — clear
         // for the next one. Neither write reads the other, and the caller is
@@ -1556,8 +1584,7 @@ export const appRouter = router({
     veto: protectedProcedure
       .input(z.object({ wheelId: z.number(), restaurantId: z.number(), on: z.boolean().optional() }))
       .mutation(async ({ ctx, input }) => {
-        const isMember = await isWheelMember(input.wheelId, ctx.user.id);
-        if (!isMember) throw new TRPCError({ code: "FORBIDDEN" });
+        await requireVoting(input.wheelId, ctx.user.id);
         await setRoundMark(input.wheelId, "veto", input.restaurantId, ctx.user.id, input.on);
         return { success: true };
       }),
@@ -1565,8 +1592,7 @@ export const appRouter = router({
     vote: protectedProcedure
       .input(z.object({ wheelId: z.number(), restaurantId: z.number(), on: z.boolean().optional() }))
       .mutation(async ({ ctx, input }) => {
-        const isMember = await isWheelMember(input.wheelId, ctx.user.id);
-        if (!isMember) throw new TRPCError({ code: "FORBIDDEN" });
+        await requireVoting(input.wheelId, ctx.user.id);
         await setRoundMark(input.wheelId, "vote", input.restaurantId, ctx.user.id, input.on);
         return { success: true };
       }),

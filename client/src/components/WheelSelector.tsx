@@ -263,6 +263,7 @@ export default function WheelSelector({
     exclusionDays: number;
     fairnessMode: boolean;
     rotateCuisines: boolean;
+    votingEnabled: boolean;
     distanceEnabled: boolean;
     originLabel: string;
     originLat: number | null;
@@ -328,6 +329,7 @@ export default function WheelSelector({
       exclusionDays: wheel.exclusionDays,
       fairnessMode: wheel.fairnessMode,
       rotateCuisines: wheel.rotateCuisines,
+      votingEnabled: wheel.votingEnabled,
       distanceEnabled: wheel.distanceEnabled,
       originLabel: wheel.originLabel === DEFAULT_ORIGIN_LABEL ? "" : (wheel.originLabel ?? ""),
       originLat: wheel.originLat == null ? null : Number(wheel.originLat),
@@ -450,6 +452,7 @@ export default function WheelSelector({
           exclusionDays: editWheel.exclusionDays,
           fairnessMode: editWheel.fairnessMode,
           rotateCuisines: editWheel.rotateCuisines,
+          votingEnabled: editWheel.votingEnabled,
         }),
         setDistanceOrigin.mutateAsync({
           id: editWheel.id,
@@ -998,6 +1001,16 @@ export default function WheelSelector({
                 checked={editWheel.rotateCuisines}
                 onCheckedChange={(v) => setEditWheel({ ...editWheel, rotateCuisines: v })}
               />
+              {editWheel.isShared && (
+                <SwitchRow
+                  id="settings-voting"
+                  label={t("settings.rules.voting")}
+                  description={t("settings.rules.votingDesc")}
+                  disabled={!canEdit}
+                  checked={editWheel.votingEnabled}
+                  onCheckedChange={(v) => setEditWheel({ ...editWheel, votingEnabled: v })}
+                />
+              )}
 
               <SettingsSection>{t("settings.section.distance")}</SettingsSection>
               {/* Distance mode — its origin (paste a link / geolocate) is resolved

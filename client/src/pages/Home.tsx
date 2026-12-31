@@ -1,11 +1,10 @@
 import { useAuth } from "@/_core/hooks/useAuth";
 import { getLoginUrl } from "@/const";
 import { readBootCache } from "@/lib/bootCache";
-import { useEffect, useLayoutEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { useLocation } from "wouter";
 import { ArrowRight, Footprints, CalendarX, Users, Ban, MapPin, ListChecks, Play, Utensils } from "lucide-react";
 import { trpc } from "@/lib/trpc";
-import ThemeToggle from "@/components/ThemeToggle";
 import LangToggle from "@/components/LangToggle";
 import LandingWheel from "@/components/LandingWheel";
 import { useLang } from "@/i18n";
@@ -20,13 +19,17 @@ import { Button } from "@/components/ui/button";
  * still happen, just without the carry-over.
  */
 function saveDemoAndSignIn(typed: string[]) {
+  keepDemoDraft(typed);
+  window.location.href = getLoginUrl();
+}
+
+function keepDemoDraft(typed: string[]) {
   try {
     if (typed.length > 0) localStorage.setItem(DEMO_DRAFT_KEY, serializeDemoDraft(typed, Date.now()));
     else localStorage.removeItem(DEMO_DRAFT_KEY);
   } catch {
     /* sign in anyway */
   }
-  window.location.href = getLoginUrl();
 }
 
 /**
@@ -93,6 +96,21 @@ export default function Home() {
     if (!loading && user) navigate("/app", { replace: true });
   }, [user, loading, navigate]);
 
+  // Every sign-in on this page keeps what was typed into the demo, not only the
+  // one the result offers. A ref: typing must not re-render the page.
+  const typedRef = useRef<string[]>([]);
+  const onTypedChange = useCallback((typed: string[]) => {
+    typedRef.current = typed;
+  }, []);
+  const keepTyped = () => keepDemoDraft(typedRef.current);
+
+  // While a result is up the wheel lifts over the headline (LandingWheel).
+  const [resultUp, setResultUp] = useState(false);
+  const underResult: CSSProperties = {
+    opacity: resultUp ? 0 : 1,
+    transition: "opacity var(--dur-recede) var(--ease-standard)",
+  };
+
   // Returning signed-in visitor: the layout effect above is already navigating
   // to /app. Render nothing rather than flashing a marketing page they'll never
   // read. (After every hook, so the hook order stays stable.)
@@ -134,12 +152,20 @@ export default function Home() {
               choice is made once, at the top, and then gets out of the way. */}
           <div className="ml-auto flex items-center gap-2">
             <LangToggle />
-            <ThemeToggle />
+            {/* The only other sign-ins were under a spin and at the foot of the
+                page, so someone coming back had nowhere to go. The theme switch
+                stood here; the page follows the OS, and the switch itself is in
+                the signed-in menu. */}
+            <Button asChild variant="brand-outline" size="md">
+              <a href={getLoginUrl()} onClick={keepTyped}>
+                {t("hero.signIn")}
+              </a>
+            </Button>
           </div>
         </header>
 
         <div className="max-w-5xl mx-auto">
-          <div className="text-center lg:text-left mb-10 [@media(max-height:700px)]:mb-6">
+          <div className="text-center lg:text-left mb-10 [@media(max-height:700px)]:mb-6" style={underResult}>
             <p
               className="type-eyebrow mb-5 reveal"
               style={{ color: "var(--ink-warm)", animationDelay: "40ms" }}
@@ -171,7 +197,11 @@ export default function Home() {
               wheel now, whose glass panes need the darker ground behind them
               to read at all (failure mode 29 — see LandingWheel). */}
           <div className="reveal" style={{ animationDelay: "300ms" }}>
-            <LandingWheel onSaveIntent={saveDemoAndSignIn} />
+            <LandingWheel
+              onSaveIntent={saveDemoAndSignIn}
+              onTypedChange={onTypedChange}
+              onResultChange={setResultUp}
+            />
           </div>
         </div>
       </section>
@@ -344,7 +374,7 @@ export default function Home() {
             // demo's Spin) speak one weight above the in-app primary. A marketing
             // emphasis, listed as an open decision in docs/design-system.
             <Button asChild className="group px-8 font-semibold">
-              <a href={getLoginUrl()}>
+              <a href={getLoginUrl()} onClick={keepTyped}>
                 {t("final.cta")}
                 <ArrowRight size={16} className="transition-transform duration-200 group-hover:translate-x-1" />
               </a>

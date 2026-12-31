@@ -21,15 +21,16 @@ import OnboardingFlow from "@/components/OnboardingFlow";
 import WheelSelector from "@/components/WheelSelector";
 import WheelMembers from "@/components/WheelMembers";
 import { TabRail, type TabRailItem } from "@/components/TabRail";
-import RoundPanel from "@/components/RoundPanel";
+import RoundPanel, { RoundEntry } from "@/components/RoundPanel";
 import { toast } from "sonner";
-import { X, AlertTriangle, MapPin, Clock, Clock3, RefreshCw, Plus, Utensils, History, ChevronDown, LogOut, Star, Sun, Moon, Footprints, Settings, Bell, Trash2, Languages, Send } from "lucide-react";
+import { X, AlertTriangle, MapPin, Clock, RefreshCw, Plus, Utensils, History, LogOut, Star, Sun, Moon, Footprints, Settings, Bell, Trash2, Languages, Send } from "lucide-react";
 import { filterRestaurantsByDistance, filterRestaurantsByTags } from "@shared/filter";
 import { applyDietary, applyRoundOps, EMPTY_SESSION, excludedDietaryTagIds, vetoedIds, type SessionState } from "@shared/session";
 import { isFirstRun } from "@shared/onboarding";
 import { nextWheelToOpen } from "@shared/bootstrap";
 import { replacesMine, todaysAnswer, withOwnSpin } from "@shared/todaysAnswer";
-import { diagnoseSpinBlock } from "@shared/spinBlock";
+import { diagnoseSpinBlock, roundPlaces } from "@shared/spinBlock";
+import { directionsUrl } from "@shared/placeLink";
 import { copyIntentUrl, readCopyIntent } from "@shared/copyIntent";
 import { segmentColor } from "@/lib/palette";
 import { primaryTag } from "@shared/primaryTag";
@@ -42,7 +43,7 @@ import { shareText } from "@/lib/shareText";
 import { useTheme } from "@/contexts/ThemeContext";
 import { useLang } from "@/i18n";
 import { userError } from "@/lib/userError";
-import { timeLeftLabel, walkLabel } from "@/lib/timeLabels";
+import { walkLabel } from "@/lib/timeLabels";
 import { originLabelText } from "@/lib/tagLabel";
 import {
   DropdownMenu,
@@ -64,10 +65,6 @@ const EXPLAINER_SPINS = 2;
  *  and came back to find out what lunch is — so just show it. One realtime poll
  *  (3s) past the reveal, plus slack for a slow one. */
 const LIVE_SPIN_MS = SPIN_REVEAL_DELAY_MS + 5_000;
-
-/** Where "Directions" goes: the restaurant's saved map link, else a name search. */
-const mapUrlFor = (name: string, saved: string | null | undefined) =>
-  saved?.trim() || `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(name)}`;
 
 /* `ComponentType`, not `typeof Utensils`: the Wheel tab's icon is drawn in this
    repo rather than borrowed from lucide, and TabRail only ever asks an icon for
@@ -128,7 +125,8 @@ export default function WheelApp() {
   const [selectedTagIds, setSelectedTagIds] = useState<number[]>([]);
   const [maxWalkMinutes, setMaxWalkMinutes] = useState<number | null>(null);
   const [showFilters, setShowFilters] = useState(false);
-  const [showExcluded, setShowExcluded] = useState(false);
+  const [roundOpen, setRoundOpen] = useState(false);
+  const roundEntry = useRef<HTMLButtonElement>(null);
   const [isSpinning, setIsSpinning] = useState(false);
   const [spinResult, setSpinResult] = useState<WheelSegment | null>(null);
   const [showResult, setShowResult] = useState(false);
@@ -446,7 +444,8 @@ export default function WheelApp() {
     onSuccess: () => {
       refetchRestaurants();
       utils.spins.history.invalidate();
-      toast.success(t("app.reenabled"));
+      // No toast: the place moves up into the list it was tapped in, and a toast
+      // would sit on that sheet's Spin.
     },
     onError: (e) => toast.error(userError(e, t)),
   });
@@ -483,7 +482,7 @@ export default function WheelApp() {
   // Open a notification's restaurant in Google Maps — mirrors the result modal's
   // DIRECTIONS: saved mapUrl if present, else a name search.
   const openNotificationMap = (n: { mapUrl: string | null; restaurantName: string }) => {
-    window.open(mapUrlFor(n.restaurantName, n.mapUrl), "_blank", "noopener,noreferrer");
+    window.open(directionsUrl(n.restaurantName, n.mapUrl), "_blank", "noopener,noreferrer");
   };
 
   // On app entry, surface the single newest unread notification as a toast —
@@ -697,7 +696,13 @@ export default function WheelApp() {
   });
   const toggleMyDietary = (tagId: number) =>
     setDietary.mutate({ tagIds: myDietary.includes(tagId) ? myDietary.filter((id) => id !== tagId) : [...myDietary, tagId] });
-  const roundMarks = useRoundMarks(selectedWheelId, (e) => toast.error(userError(e, t)));
+  /** The owner's switch. Missing only from a wheel cached before it existed. */
+  const voting = isShared && wheelData?.votingEnabled !== false;
+  const roundMarks = useRoundMarks(selectedWheelId, (e) => {
+    toast.error(userError(e, t));
+    // Refused, perhaps because the owner has just turned voting off.
+    if (selectedWheelId) utils.wheels.get.invalidate({ id: selectedWheelId });
+  });
   const session: SessionState = useMemo(
     () =>
       isShared
@@ -873,19 +878,6 @@ export default function WheelApp() {
     [restaurants, selectedTagIds, maxWalkMinutes]
   );
 
-  // How many were hidden purely because they're shut — worth telling the user,
-  // otherwise the wheel silently shrinks and looks broken.
-  const closedCount = useMemo(
-    () => filterRestaurantsByTags(restaurants ?? [], selectedTagIds)
-      .filter((r) => r.openStatus === "closed").length,
-    [restaurants, selectedTagIds]
-  );
-  const closingSoonCount = useMemo(
-    () => filterRestaurantsByTags(restaurants ?? [], selectedTagIds)
-      .filter((r) => r.openStatus !== "closed" && r.tooLate).length,
-    [restaurants, selectedTagIds]
-  );
-
   const filteredRestaurants = useMemo(() => {
     const vetoed = new Set(vetoedIds(session));
     const notVetoed = roundCandidates.filter((r) => !vetoed.has(r.id));
@@ -902,17 +894,16 @@ export default function WheelApp() {
    * vetoed — both false — with nothing to act on. The server has always told
    * the truth about the closed case; this is the client catching up.
    */
-  const spinBlock = useMemo(
-    () =>
-      diagnoseSpinBlock({
-        restaurants: restaurants ?? [],
-        selectedTagIds,
-        maxWalkMinutes,
-        vetoedIds: vetoedIds(session),
-        dietaryTagIds: excludedDietaryTagIds(session),
-      }),
-    [restaurants, selectedTagIds, maxWalkMinutes, session],
-  );
+  const { spinBlock, round } = useMemo(() => {
+    const input = {
+      restaurants: restaurants ?? [],
+      selectedTagIds,
+      maxWalkMinutes,
+      vetoedIds: vetoedIds(session),
+      dietaryTagIds: excludedDietaryTagIds(session),
+    };
+    return { spinBlock: diagnoseSpinBlock(input), round: roundPlaces(input) };
+  }, [restaurants, selectedTagIds, maxWalkMinutes, session]);
 
   const wheelSegments: WheelSegment[] = useMemo(() => {
     const segs = filteredRestaurants.map((r, i) => ({
@@ -1157,7 +1148,7 @@ export default function WheelApp() {
     const text = [
       t("wheel.share.headline", { name: entry.name }),
       facts.join(" · "),
-      mapUrlFor(entry.name, entry.mapUrl),
+      directionsUrl(entry.name, entry.mapUrl),
     ].filter(Boolean).join("\n");
     setSharing(true);
     const outcome = await shareText(text);
@@ -1193,7 +1184,7 @@ export default function WheelApp() {
   };
 
   const openDirections = (name: string, saved: string | null | undefined) =>
-    window.open(mapUrlFor(name, saved), "_blank", "noopener,noreferrer");
+    window.open(directionsUrl(name, saved), "_blank", "noopener,noreferrer");
 
   const toggleTag = (tagId: number) => {
     setSelectedTagIds((prev) =>
@@ -1251,7 +1242,6 @@ export default function WheelApp() {
   const wheelPending = restaurantsLoading || (todayPending && !isSpinning && !showResult);
   /** Today's answer is what is on the screen, and it fills it. */
   const answerUp = activeTab === "wheel" && showAnswer && !!selectedWheelId && !creatingWheel;
-  const excludedPlaces = restaurants?.filter((r) => r.isExcluded) ?? [];
 
   /** What a new spin would do to today's decision, said before the tap. */
   const myDecision = todayEntries.filter((e) => e.spunBy === user?.id).at(-1);
@@ -1297,8 +1287,7 @@ export default function WheelApp() {
           },
         };
       case "excluded":
-        // Re-enabling lives in History, next to the spin that caused it.
-        return { label: t("app.block.restore"), run: () => setActiveTab("history") };
+        return { label: t("app.block.restore"), run: () => setRoundOpen(true) };
       default:
         return null;
     }
@@ -1306,6 +1295,14 @@ export default function WheelApp() {
 
   const pointerTier = labelTier(Math.max(wheelSegments.length, 1));
   const spinDisabled = isSpinning || createSpin.isPending || wheelSegments.length === 0;
+  const spinOrGo = () => void (wheelSegments.length === 1 && !isSpinning ? handleGoThere() : handleSpin());
+  /* Always "Spin", even when it would replace today's decision (2026-11, the
+     owner): the label is the product's one verb, and the line above the button
+     says what it does. */
+  const spinLabel =
+    isSpinning || createSpin.isPending
+      ? t("app.wheel.spinning")
+      : t(wheelSegments.length === 1 ? "app.wheel.goThere" : "app.wheel.spin");
 
   const cuisineTags = (tags ?? []).filter((t) => t.category === "cuisine" && usedTagIds.has(t.id));
   const foodTypeTags = (tags ?? []).filter((t) => t.category === "food_type" && usedTagIds.has(t.id));
@@ -1733,6 +1730,8 @@ export default function WheelApp() {
                          arrives is the content and nothing moves. It used to be
                          a 72px loader and a grey pill half way down the page. */
                       <div className="w-full flex flex-col items-center gap-5 md:col-start-1 md:row-start-1 md:row-span-5">
+                        {/* Where the "This round" line will be. */}
+                        <div className="min-h-(--control-md)" />
                         <StillWheel places={wheelSegments.length || 8} className="w-full">
                           <WaitingHub />
                         </StillWheel>
@@ -1759,6 +1758,16 @@ export default function WheelApp() {
                       </div>
                     ) : (
                       <div className="w-full flex flex-col items-center gap-5 md:col-start-1 md:row-start-1 md:row-span-5">
+                        {(restaurants?.length ?? 0) > 0 && (
+                          <div className="w-full flex justify-center" style={goneStyle}>
+                            <RoundEntry
+                              ref={roundEntry}
+                              skipped={round.skipped.length + round.rows.length - filteredRestaurants.length}
+                              votes={session.votes.reduce((n, m) => n + m.userIds.length, 0)}
+                              onOpen={() => setRoundOpen(true)}
+                            />
+                          </div>
+                        )}
                         {/* The wheel. The camera holds its zoom from the moment
                             the spin starts until Lock it in or Respin clears the
                             result — one owner for that fact, passed down, rather
@@ -1842,28 +1851,16 @@ export default function WheelApp() {
                               {/* A spent or empty Spin goes grey, not pale persimmon —
                                   the same state override GuestWheel's Spin carries. */}
                               <Button
-                                onClick={wheelSegments.length === 1 && !isSpinning ? handleGoThere : handleSpin}
+                                onClick={spinOrGo}
                                 disabled={spinDisabled}
                                 className={cn("w-full", spinDisabled && "bg-none bg-muted text-muted-foreground")}
                               >
-                                {isSpinning || createSpin.isPending
-                                  ? t("app.wheel.spinning")
-                                  : wheelSegments.length === 1
-                                    ? t("app.wheel.goThere")
-                                    : /* Always "Spin", even when it would replace
-                                         today's decision (2026-11, the owner): the
-                                         label is the product's one verb, and the
-                                         line above it says what it does. */
-                                      t("app.wheel.spin")}
+                                {spinLabel}
                               </Button>
                             </div>
 
-                            <div className="w-full max-w-sm flex flex-col" style={goneStyle}>
-                              {/* The muted line under the stack: how many are on the
-                                  wheel, and why the count is lower than the list —
-                                  the closed count answers that, so it belongs here
-                                  rather than floating somewhere else on the tab. */}
-                              {wheelSegments.length === 0 ? (
+                            {wheelSegments.length === 0 && (
+                              <div className="w-full max-w-sm flex flex-col" style={goneStyle}>
                                 /* Name the constraint that is actually holding the
                                    wheel, and put the undo for it right here — a
                                    dead end with a disabled button is the one place
@@ -1889,30 +1886,8 @@ export default function WheelApp() {
                                     </Button>
                                   )}
                                 </div>
-                              ) : (
-                                <p className="type-meta text-center" style={{ color: "var(--muted-foreground)" }}>
-                                  {t(filteredRestaurants.length === 1 ? "app.wheel.count.one" : "app.wheel.count.other", { n: filteredRestaurants.length })}
-                                  {closedCount > 0 && (
-                                    <>
-                                      {" · "}
-                                      <span className="inline-flex items-center gap-1">
-                                        <Clock3 size={12} className="flex-shrink-0" />
-                                        {t("app.wheel.closed", { n: closedCount })}
-                                      </span>
-                                    </>
-                                  )}
-                                  {closingSoonCount > 0 && (
-                                    <>
-                                      {" · "}
-                                      <span className="inline-flex items-center gap-1">
-                                        <Clock3 size={12} className="flex-shrink-0" />
-                                        {t("app.wheel.closingSoon", { n: closingSoonCount })}
-                                      </span>
-                                    </>
-                                  )}
-                                </p>
-                              )}
-                            </div>
+                              </div>
+                            )}
                           </>
                         )}
 
@@ -1953,98 +1928,55 @@ export default function WheelApp() {
                       </div>
                     )}
 
-                    {/* Who's here, today's votes, and what is sitting out: collapsed
-                        headers of one kind that read as one block, so the
-                        column's gap does not open up between them. Not while the
-                        wheel is getting ready — they may be on their way out. */}
-                    {!wheelPending && (isShared || excludedPlaces.length > 0) && (
+                    {/* Who's here. Not while the wheel is getting ready: it may be
+                        on its way out. */}
+                    {!wheelPending && isShared && wheelData && (
                       <div className={cn("w-full flex flex-col md:col-start-2", goneOnPhone)} style={recedeStyle}>
-                        {isShared && wheelData && (
-                          <WheelMembers
-                            ownerId={wheelData.ownerId}
-                            owner={wheelData.owner}
-                            members={realtimeQuery.data?.members ?? wheelData.members}
-                            currentUserId={user.id}
-                            presentUserIds={presentUserIds}
-                            collapsible
-                          />
-                        )}
-                        {isShared && <RoundPanel
-                          restaurants={roundCandidates.map((r) => ({ id: r.id, name: r.name, tagIds: r.tags.map((tag) => tag.id) }))}
-                          tags={(tags ?? []).map((t) => ({ id: t.id, name: t.name, color: t.color, category: t.category }))}
-                          session={session}
+                        <WheelMembers
+                          ownerId={wheelData.ownerId}
+                          owner={wheelData.owner}
+                          members={realtimeQuery.data?.members ?? wheelData.members}
                           currentUserId={user.id}
-                          people={[
-                            ...(wheelData?.owner ? [{ userId: wheelData.owner.id, name: wheelData.owner.name, email: wheelData.owner.email }] : []),
-                            ...(realtimeQuery.data?.members ?? wheelData?.members ?? []),
-                          ]}
-                          onAddCuisines={() => setActiveTab("restaurants")}
-                          onVote={roundMarks.vote}
-                          onVeto={roundMarks.veto}
-                          myDietary={myDietary}
-                          onToggleDietary={toggleMyDietary}
-                          onClear={roundMarks.clear}
+                          presentUserIds={presentUserIds}
                           collapsible
-                        />}
-                        {excludedPlaces.length > 0 && (
-                          <div className="w-full max-w-2xl flex flex-col">
-                            <button
-                              onClick={() => setShowExcluded((s) => !s)}
-                              aria-expanded={showExcluded}
-                              className="flex items-center justify-between gap-2 min-h-11 text-left"
-                            >
-                              <span className="type-eyebrow flex items-center gap-2" style={{ color: "var(--ink-warm)" }}>
-                                <Clock size={12} /> {t("app.excluded.title")}
-                                <span style={{ color: "var(--body-warm)" }}>· {excludedPlaces.length}</span>
-                              </span>
-                              <ChevronDown
-                                size={14}
-                                className="text-muted-foreground transition-transform duration-200"
-                                style={{ transform: showExcluded ? "rotate(180deg)" : "none" }}
-                              />
-                            </button>
-                            {showExcluded && (
-                              <ul className="flex flex-col gap-1.5 pb-2">
-                                {excludedPlaces.map((r) => (
-                                  <li key={r.id} className="flex items-center justify-between gap-2 type-meta">
-                                    <span className="truncate text-muted-foreground">{r.name}</span>
-                                    <span className="flex items-center gap-1.5 flex-shrink-0">
-                                      {r.excludedUntil && (
-                                        <span
-                                          className="px-2 py-0.5 rounded-full type-meta"
-                                          style={{
-                                            background: "oklch(from var(--destructive) l c h / 0.12)",
-                                            color: "var(--brand-text)",
-                                          }}
-                                        >
-                                          {t("app.excluded.backIn", { time: timeLeftLabel(t, new Date(r.excludedUntil)) ?? t("common.left.none") })}
-                                        </span>
-                                      )}
-                                      {/* 44px, not the row's own height: this is a
-                                          real tap target on a phone, and the app's
-                                          floor for one is 44 (failure mode 35). */}
-                                      <Button
-                                        onClick={() =>
-                                          selectedWheelId &&
-                                          reenableRestaurant.mutate({ wheelId: selectedWheelId, restaurantId: r.id })
-                                        }
-                                        disabled={reenableRestaurant.isPending}
-                                        aria-label={t("app.excluded.restoreAria", { name: r.name })}
-                                        variant="positive"
-                                        size="md"
-                                        className="gap-1.5 px-3"
-                                      >
-                                        <RefreshCw size={11} /> {t("app.excluded.now")}
-                                      </Button>
-                                    </span>
-                                  </li>
-                                ))}
-                              </ul>
-                            )}
-                          </div>
-                        )}
+                        />
                       </div>
                     )}
+                    <RoundPanel
+                      open={roundOpen}
+                      onOpenChange={setRoundOpen}
+                      entry={roundEntry}
+                      wheelId={selectedWheelId}
+                      restaurants={restaurants ?? []}
+                      rows={round.rows}
+                      skipped={round.skipped}
+                      filtered={round.filtered}
+                      tags={tags ?? []}
+                      session={session}
+                      currentUserId={user.id}
+                      people={[
+                        ...(wheelData?.owner ? [{ userId: wheelData.owner.id, name: wheelData.owner.name, email: wheelData.owner.email }] : []),
+                        ...(realtimeQuery.data?.members ?? wheelData?.members ?? []),
+                      ]}
+                      voting={voting}
+                      onVote={roundMarks.vote}
+                      onVeto={roundMarks.veto}
+                      onClear={roundMarks.clear}
+                      myDietary={myDietary}
+                      onToggleDietary={toggleMyDietary}
+                      onAddCuisines={() => {
+                        setRoundOpen(false);
+                        setActiveTab("restaurants");
+                      }}
+                      onPutBack={(restaurantId) => reenableRestaurant.mutate({ wheelId: selectedWheelId, restaurantId })}
+                      puttingBack={reenableRestaurant.isPending}
+                      spinLabel={spinLabel}
+                      spinDisabled={spinDisabled}
+                      onSpin={() => {
+                        setRoundOpen(false);
+                        spinOrGo();
+                      }}
+                    />
                   </div>
                 )}
 
@@ -2064,6 +1996,7 @@ export default function WheelApp() {
                   <HistoryTab
                     wheelId={selectedWheelId}
                     onReenabled={refetchRestaurants}
+                    voting={voting}
                     onGoToWheel={() => setActiveTab("wheel")}
                   />
                 )}

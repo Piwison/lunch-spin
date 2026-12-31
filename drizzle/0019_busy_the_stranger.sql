@@ -1,0 +1,1 @@
+ALTER TABLE `wheels` ADD `votingEnabled` boolean DEFAULT true NOT NULL;

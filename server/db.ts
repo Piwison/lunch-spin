@@ -23,18 +23,23 @@ import { computeExclusions, DEFAULT_EXCLUSION_DAYS } from "@shared/exclusion";
 import { statsFromLunches, type RestaurantStat } from "@shared/stats";
 import { lunchStats, type SpinFacts } from "@shared/lunch";
 import { rankPopularWheels } from "@shared/publicWheel";
+import { createDbPool, dropIdle } from "./dbPool";
 
 let _db: ReturnType<typeof drizzle> | null = null;
+let _pool: ReturnType<typeof createDbPool> | null = null;
 
 export async function getDb() {
   if (!_db && process.env.DATABASE_URL) {
     try {
-      _db = drizzle(process.env.DATABASE_URL);
+      _pool = createDbPool(process.env.DATABASE_URL);
+      _db = drizzle(_pool);
     } catch (error) {
       console.warn("[Database] Failed to connect:", error);
       _db = null;
     }
   }
+  // Every query starts here, so none is ever sent down a forgotten connection.
+  if (_pool) dropIdle(_pool);
   return _db;
 }
 
@@ -184,7 +189,7 @@ export async function getUserWheels(userId: number) {
   return [...owned, ...joined];
 }
 
-export async function updateWheel(id: number, data: Partial<{ name: string; isPublic: boolean; isShared: boolean; inviteToken: string | null; exclusionDays: number; fairnessMode: boolean; rotateCuisines: boolean; sourceWheelId: number | null; areaLabel: string | null; listedInDirectory: boolean }>) {
+export async function updateWheel(id: number, data: Partial<{ name: string; isPublic: boolean; isShared: boolean; inviteToken: string | null; exclusionDays: number; fairnessMode: boolean; rotateCuisines: boolean; votingEnabled: boolean; sourceWheelId: number | null; areaLabel: string | null; listedInDirectory: boolean }>) {
   const db = await getDb();
   if (!db) throw new Error("DB unavailable");
   await db.update(wheels).set(data).where(eq(wheels.id, id));
@@ -1153,9 +1158,13 @@ export async function setRoundMark(wheelId: number, kind: MarkKind, refId: numbe
   return removeRoundMark(wheelId, kind, refId, userId);
 }
 
+/** Whether this wheel takes votes: a team wheel whose owner has them on. */
+const takesVotes = and(eq(wheels.isShared, true), eq(wheels.votingEnabled, true));
+
 /** A wheel's votes and vetoes from the last 48 hours — enough to cover "today"
  *  in Taipei from any server clock; buildSessionState keeps only today's.
- *  Older rows are left in place, not deleted. */
+ *  Older rows are left in place, not deleted. Nothing while voting is off: every
+ *  reader comes through here, so a mark nobody can see never moves the pick. */
 export async function getRoundMarks(wheelId: number): Promise<RoundMarkRow[]> {
   const db = await getDb();
   if (!db) return [];
@@ -1163,6 +1172,7 @@ export async function getRoundMarks(wheelId: number): Promise<RoundMarkRow[]> {
   return db
     .select({ kind: roundMarks.kind, refId: roundMarks.refId, userId: roundMarks.userId, createdAt: roundMarks.createdAt })
     .from(roundMarks)
+    .innerJoin(wheels, and(eq(wheels.id, roundMarks.wheelId), takesVotes))
     .where(and(eq(roundMarks.wheelId, wheelId), gte(roundMarks.createdAt, since), inArray(roundMarks.kind, ["veto", "vote"])));
 }
 

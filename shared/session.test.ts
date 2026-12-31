@@ -6,11 +6,9 @@ import {
   applyVoteWeights,
   dietaryForPresent,
   excludedDietaryTagIds,
-  leadingPlaces,
   roundOrder,
   vetoedIds,
   voteCounts,
-  VOTE_WEIGHT,
   type SessionState,
 } from "./session";
 import type { Weighted } from "./weight";
@@ -100,12 +98,21 @@ describe("applyVoteWeights", () => {
     { restaurantId: 1, weight: 1 },
     { restaurantId: 3, weight: 2 },
   ];
-  it("adds VOTE_WEIGHT per vote to the base weight", () => {
-    const out = applyVoteWeights(base, new Map([[3, 2]]));
+  it("multiplies: one vote is 4x, two are 7x", () => {
+    const out = applyVoteWeights(base, new Map([[1, 1], [3, 2]]));
     expect(out).toEqual([
-      { restaurantId: 1, weight: 1 },
-      { restaurantId: 3, weight: 2 + 2 * VOTE_WEIGHT },
+      { restaurantId: 1, weight: 4 },
+      { restaurantId: 3, weight: 14 },
     ]);
+  });
+  it("moves a place as much under fairness as on a plain wheel", () => {
+    // Added instead of multiplied, a vote was lost next to fairness weights of up to 31.
+    const overdue: Weighted[] = [
+      { restaurantId: 1, weight: 31 },
+      { restaurantId: 3, weight: 31 },
+    ];
+    const [a, b] = applyVoteWeights(overdue, new Map([[1, 1]]));
+    expect(a!.weight / b!.weight).toBe(4);
   });
   it("leaves base weights untouched when there are no votes", () => {
     expect(applyVoteWeights(base, new Map())).toEqual(base);
@@ -203,23 +210,5 @@ describe("roundOrder", () => {
 
   it("puts places that arrive later at the end, and drops ones that left", () => {
     expect(roundOrder([...places.slice(0, 2), { id: 4, name: "Deli" }], new Map([[4, 9]]), [3, 2, 1])).toEqual([2, 1, 4]);
-  });
-});
-
-describe("leadingPlaces", () => {
-  it("is null until somebody votes", () => {
-    expect(leadingPlaces(new Map(), [1, 2])).toBeNull();
-  });
-
-  it("names the place with the most votes", () => {
-    expect(leadingPlaces(new Map([[1, 1], [2, 3]]), [1, 2])).toEqual({ ids: [2], votes: 3 });
-  });
-
-  it("keeps every place in a tie", () => {
-    expect(leadingPlaces(new Map([[1, 2], [2, 2], [3, 1]]), [1, 2, 3])).toEqual({ ids: [1, 2], votes: 2 });
-  });
-
-  it("ignores votes for a place that is off the wheel", () => {
-    expect(leadingPlaces(new Map([[1, 4], [2, 1]]), [2, 3])).toEqual({ ids: [2], votes: 1 });
   });
 });

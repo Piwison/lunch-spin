@@ -56,6 +56,9 @@ var wheels = mysqlTable("wheels", {
   fairnessMode: boolean("fairnessMode").default(false).notNull(),
   // Rotate cuisines: damp recently-picked cuisines, boost neglected ones.
   rotateCuisines: boolean("rotateCuisines").default(false).notNull(),
+  // Members can vote "want it" / "not today" on a shared wheel. The owner's
+  // switch; on by default because every team had it before there was one.
+  votingEnabled: boolean("votingEnabled").default(true).notNull(),
   // Distance mode: one shared origin ("Office / meeting point" on shared
   // wheels), off by default and fully optional. Walking time to each
   // restaurant is computed from this point, not per-member.
@@ -374,6 +377,57 @@ function statsFromLunches(rests, lunches) {
   });
 }
 
+// shared/placeLink.ts
+var PLACE_SITES = [
+  // Maps
+  "maps.apple.com",
+  "maps.apple",
+  "maps.app.goo.gl",
+  "openstreetmap.org",
+  "waze.com",
+  "map.naver.com",
+  "map.kakao.com",
+  // Restaurants
+  "tabelog.com",
+  "retty.me",
+  "hotpepper.jp",
+  "gnavi.co.jp",
+  "openrice.com",
+  "ifoodie.tw",
+  "inline.app",
+  "eztable.com",
+  "tripadvisor.com",
+  "tripadvisor.com.tw",
+  "tripadvisor.jp",
+  "yelp.com",
+  "opentable.com",
+  "foursquare.com",
+  "guide.michelin.com"
+];
+var GOOGLE = /^(?:www\.|maps\.)?google\.(?:com|com\.[a-z]{2}|co\.[a-z]{2}|[a-z]{2})$/;
+function isGoogleMaps(u) {
+  const onMaps = u.pathname === "/maps" || u.pathname.startsWith("/maps/");
+  if (u.hostname === "goo.gl") return onMaps;
+  if (u.hostname === "g.co") return u.pathname.startsWith("/kgs/");
+  return GOOGLE.test(u.hostname) && (onMaps || u.hostname.startsWith("maps.") && u.pathname === "/");
+}
+function safePlaceLink(input) {
+  const text2 = input?.trim();
+  if (!text2) return null;
+  let u;
+  try {
+    u = new URL(text2);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== "https:" && u.protocol !== "http:") return null;
+  if (u.username || u.password || u.port) return null;
+  const known = PLACE_SITES.some((site) => u.hostname === site || u.hostname.endsWith(`.${site}`));
+  if (!known && !isGoogleMaps(u)) return null;
+  if (Array.from(u.searchParams.values()).some((v) => /^\s*(?:https?:)?\/\//i.test(v))) return null;
+  return text2.replace(/^http:/i, "https:");
+}
+
 // shared/publicWheel.ts
 function toPublicWheel(w) {
   return { id: w.id, name: w.name, isPublic: w.isPublic, exclusionDays: w.exclusionDays };
@@ -383,7 +437,7 @@ function toPublicRestaurant(r) {
     id: r.id,
     name: r.name,
     notes: r.notes,
-    mapUrl: r.mapUrl,
+    mapUrl: safePlaceLink(r.mapUrl),
     tags: r.tags.map((t2) => ({ id: t2.id, name: t2.name, color: t2.color, category: t2.category }))
   };
 }
@@ -398,17 +452,35 @@ function rankPopularWheels(publicWheels, spinCounts, restaurantCounts, limit) {
   ).slice(0, Math.max(0, limit));
 }
 
+// server/dbPool.ts
+import { createPool } from "mysql2";
+var IDLE_LIMIT_MS = 3e4;
+function createDbPool(uri) {
+  return createPool({ uri, connectionLimit: 10, maxIdle: 9, idleTimeout: IDLE_LIMIT_MS, enableKeepAlive: true });
+}
+function dropIdle(pool, now = Date.now()) {
+  const free = pool._freeConnections;
+  if (!free) return;
+  for (let i = free.length - 1; i >= 0; i--) {
+    const c = free.get(i);
+    if (c && now - c.lastActiveTime > IDLE_LIMIT_MS) c.destroy();
+  }
+}
+
 // server/db.ts
 var _db = null;
+var _pool = null;
 async function getDb() {
   if (!_db && process.env.DATABASE_URL) {
     try {
-      _db = drizzle(process.env.DATABASE_URL);
+      _pool = createDbPool(process.env.DATABASE_URL);
+      _db = drizzle(_pool);
     } catch (error) {
       console.warn("[Database] Failed to connect:", error);
       _db = null;
     }
   }
+  if (_pool) dropIdle(_pool);
   return _db;
 }
 async function upsertUser(user) {
@@ -1038,11 +1110,12 @@ async function setRoundMark(wheelId, kind, refId, userId, on) {
   if (on) return placeRoundMark(wheelId, kind, refId, userId);
   return removeRoundMark(wheelId, kind, refId, userId);
 }
+var takesVotes = and(eq(wheels.isShared, true), eq(wheels.votingEnabled, true));
 async function getRoundMarks(wheelId) {
   const db = await getDb();
   if (!db) return [];
   const since = new Date(Date.now() - 48 * 60 * 60 * 1e3);
-  return db.select({ kind: roundMarks.kind, refId: roundMarks.refId, userId: roundMarks.userId, createdAt: roundMarks.createdAt }).from(roundMarks).where(and(eq(roundMarks.wheelId, wheelId), gte(roundMarks.createdAt, since), inArray(roundMarks.kind, ["veto", "vote"])));
+  return db.select({ kind: roundMarks.kind, refId: roundMarks.refId, userId: roundMarks.userId, createdAt: roundMarks.createdAt }).from(roundMarks).innerJoin(wheels, and(eq(wheels.id, roundMarks.wheelId), takesVotes)).where(and(eq(roundMarks.wheelId, wheelId), gte(roundMarks.createdAt, since), inArray(roundMarks.kind, ["veto", "vote"])));
 }
 async function getUserDietary(userId) {
   const db = await getDb();
@@ -1730,90 +1803,6 @@ function parseRestaurantList(raw, existing = []) {
   return { names, skipped: { tooLong, duplicates } };
 }
 
-// shared/pick.ts
-function pickWinner(candidateIds, rng = Math.random) {
-  if (candidateIds.length === 0) throw new Error("pickWinner requires at least one candidate");
-  const idx = Math.min(candidateIds.length - 1, Math.floor(rng() * candidateIds.length));
-  return candidateIds[idx];
-}
-
-// shared/weight.ts
-var WEIGHT_CAP_DAYS = 30;
-function computeWeights(items, opts = {}) {
-  const now = opts.now ?? /* @__PURE__ */ new Date();
-  return items.map((it) => {
-    if (!it.lastPickedAt) {
-      return { restaurantId: it.restaurantId, weight: 1 + WEIGHT_CAP_DAYS };
-    }
-    const days = (now.getTime() - it.lastPickedAt.getTime()) / 864e5;
-    const clamped = Math.max(0, Math.min(WEIGHT_CAP_DAYS, days));
-    return { restaurantId: it.restaurantId, weight: 1 + clamped };
-  });
-}
-var CUISINE_FACTOR_MIN = 0.25;
-var CUISINE_FACTOR_MAX = 3;
-var CUISINE_NEUTRAL_DAYS = 3;
-function cuisineFactor(cuisineId, lastPicked, now) {
-  if (cuisineId == null) return 1;
-  const last = lastPicked.get(cuisineId);
-  if (!last) return CUISINE_FACTOR_MAX;
-  const days = (now.getTime() - last.getTime()) / 864e5;
-  return Math.max(CUISINE_FACTOR_MIN, Math.min(CUISINE_FACTOR_MAX, days / CUISINE_NEUTRAL_DAYS));
-}
-function applyCuisineRotation(base, items, cuisineLastPicked, opts = {}) {
-  const now = opts.now ?? /* @__PURE__ */ new Date();
-  const cuisineOf = new Map(items.map((i) => [i.restaurantId, i.cuisineId]));
-  return base.map((w) => ({
-    restaurantId: w.restaurantId,
-    weight: w.weight * cuisineFactor(cuisineOf.get(w.restaurantId) ?? null, cuisineLastPicked, now)
-  }));
-}
-function pickWeighted(weights, rng = Math.random) {
-  if (weights.length === 0) throw new Error("pickWeighted requires at least one candidate");
-  const total = weights.reduce((sum, w) => sum + Math.max(0, w.weight), 0);
-  if (total <= 0) {
-    return weights[Math.min(weights.length - 1, Math.floor(rng() * weights.length))].restaurantId;
-  }
-  let threshold = rng() * total;
-  for (const w of weights) {
-    threshold -= Math.max(0, w.weight);
-    if (threshold < 0) return w.restaurantId;
-  }
-  return weights[weights.length - 1].restaurantId;
-}
-
-// shared/session.ts
-function dietaryForPresent(prefs, presentUserIds, spinnerId) {
-  const here = new Set(presentUserIds);
-  if (spinnerId != null) here.add(spinnerId);
-  const byUser = /* @__PURE__ */ new Map();
-  for (const p of prefs) {
-    if (!here.has(p.userId)) continue;
-    const list = byUser.get(p.userId);
-    if (list) list.push(p.tagId);
-    else byUser.set(p.userId, [p.tagId]);
-  }
-  return Array.from(byUser, ([userId, tagIds]) => ({ userId, tagIds })).sort((a, b) => a.userId - b.userId);
-}
-function vetoedIds(state) {
-  return state.vetoes.filter((m) => m.userIds.length > 0).map((m) => m.restaurantId);
-}
-function voteCounts(state) {
-  return new Map(state.votes.filter((m) => m.userIds.length > 0).map((m) => [m.restaurantId, m.userIds.length]));
-}
-function excludedDietaryTagIds(state) {
-  const set = /* @__PURE__ */ new Set();
-  for (const m of state.dietary) for (const t2 of m.tagIds) set.add(t2);
-  return Array.from(set);
-}
-var VOTE_WEIGHT = 3;
-function applyVoteWeights(base, votes, voteWeight = VOTE_WEIGHT) {
-  return base.map((w) => ({
-    restaurantId: w.restaurantId,
-    weight: w.weight + (votes.get(w.restaurantId) ?? 0) * voteWeight
-  }));
-}
-
 // shared/restaurantRating.ts
 var MIN_STARS = 1;
 var MAX_STARS = 5;
@@ -1861,6 +1850,114 @@ function summarizeRatings(rows, viewerId) {
 function averageMapFromRows(rows) {
   const summaries = summarizeRatings(rows, -1);
   return new Map(summaries.map((s) => [s.restaurantId, s.average]));
+}
+
+// shared/session.ts
+function dietaryForPresent(prefs, presentUserIds, spinnerId) {
+  const here = new Set(presentUserIds);
+  if (spinnerId != null) here.add(spinnerId);
+  const byUser = /* @__PURE__ */ new Map();
+  for (const p of prefs) {
+    if (!here.has(p.userId)) continue;
+    const list = byUser.get(p.userId);
+    if (list) list.push(p.tagId);
+    else byUser.set(p.userId, [p.tagId]);
+  }
+  return Array.from(byUser, ([userId, tagIds]) => ({ userId, tagIds })).sort((a, b) => a.userId - b.userId);
+}
+function vetoedIds(state) {
+  return state.vetoes.filter((m) => m.userIds.length > 0).map((m) => m.restaurantId);
+}
+function voteCounts(state) {
+  return new Map(state.votes.filter((m) => m.userIds.length > 0).map((m) => [m.restaurantId, m.userIds.length]));
+}
+function excludedDietaryTagIds(state) {
+  const set = /* @__PURE__ */ new Set();
+  for (const m of state.dietary) for (const t2 of m.tagIds) set.add(t2);
+  return Array.from(set);
+}
+var VOTE_BOOST = 3;
+function applyVoteWeights(base, votes) {
+  return base.map((w) => ({
+    restaurantId: w.restaurantId,
+    weight: w.weight * (1 + (votes.get(w.restaurantId) ?? 0) * VOTE_BOOST)
+  }));
+}
+
+// shared/weight.ts
+var WEIGHT_CAP_DAYS = 30;
+function computeWeights(items, opts = {}) {
+  const now = opts.now ?? /* @__PURE__ */ new Date();
+  return items.map((it) => {
+    if (!it.lastPickedAt) {
+      return { restaurantId: it.restaurantId, weight: 1 + WEIGHT_CAP_DAYS };
+    }
+    const days = (now.getTime() - it.lastPickedAt.getTime()) / 864e5;
+    const clamped = Math.max(0, Math.min(WEIGHT_CAP_DAYS, days));
+    return { restaurantId: it.restaurantId, weight: 1 + clamped };
+  });
+}
+var CUISINE_FACTOR_MIN = 0.25;
+var CUISINE_FACTOR_MAX = 3;
+var CUISINE_NEUTRAL_DAYS = 3;
+function cuisineFactor(cuisineId, lastPicked, now) {
+  if (cuisineId == null) return 1;
+  const last = lastPicked.get(cuisineId);
+  if (!last) return CUISINE_FACTOR_MAX;
+  const days = (now.getTime() - last.getTime()) / 864e5;
+  return Math.max(CUISINE_FACTOR_MIN, Math.min(CUISINE_FACTOR_MAX, days / CUISINE_NEUTRAL_DAYS));
+}
+function applyCuisineRotation(base, items, cuisineLastPicked, opts = {}) {
+  const now = opts.now ?? /* @__PURE__ */ new Date();
+  const cuisineOf = new Map(items.map((i) => [i.restaurantId, i.cuisineId]));
+  return base.map((w) => ({
+    restaurantId: w.restaurantId,
+    weight: w.weight * cuisineFactor(cuisineOf.get(w.restaurantId) ?? null, cuisineLastPicked, now)
+  }));
+}
+function pickWeighted(weights, rng = Math.random) {
+  if (weights.length === 0) throw new Error("pickWeighted requires at least one candidate");
+  const total = weights.reduce((sum, w) => sum + Math.max(0, w.weight), 0);
+  if (total <= 0) {
+    return weights[Math.min(weights.length - 1, Math.floor(rng() * weights.length))].restaurantId;
+  }
+  let threshold = rng() * total;
+  for (const w of weights) {
+    threshold -= Math.max(0, w.weight);
+    if (threshold < 0) return w.restaurantId;
+  }
+  return weights[weights.length - 1].restaurantId;
+}
+
+// shared/odds.ts
+function placeWeights(input) {
+  const { ids, fairness, rotate, lastLunchAt, cuisineOf, averages, now } = input;
+  const fair = fairness ? computeWeights(ids.map((id) => ({ restaurantId: id, lastPickedAt: lastLunchAt.get(id) ?? null })), { now }) : ids.map((id) => ({ restaurantId: id, weight: 1 }));
+  let rotated = fair;
+  if (rotate) {
+    const cuisineLast = /* @__PURE__ */ new Map();
+    lastLunchAt.forEach((at, id) => {
+      const cuisine = cuisineOf.get(id);
+      if (cuisine == null) return;
+      const known = cuisineLast.get(cuisine);
+      if (!known || at > known) cuisineLast.set(cuisine, at);
+    });
+    rotated = applyCuisineRotation(
+      fair,
+      ids.map((id) => ({ restaurantId: id, cuisineId: cuisineOf.get(id) ?? null })),
+      cuisineLast,
+      { now }
+    );
+  }
+  return applyStarWeights(rotated, new Map(averages)).map((w, i) => {
+    const last = lastLunchAt.get(w.restaurantId);
+    return {
+      ...w,
+      days: fairness ? last ? Math.max(0, Math.floor((now.getTime() - last.getTime()) / 864e5)) : null : void 0,
+      cuisineLately: rotated[i].weight < fair[i].weight,
+      average: averages.get(w.restaurantId)
+    };
+  });
 }
 
 // shared/tasteProfile.ts
@@ -2922,6 +3019,7 @@ function todayView(rows, now, viewerId) {
   return { today, latestSpin };
 }
 var PRESENCE_TTL_MS = 25e3;
+var placeLinkSchema = z2.string().max(512).nullable().optional().refine((v) => !v?.trim() || safePlaceLink(v) !== null, "Link must go to a known map or restaurant site").transform(safePlaceLink);
 var nearbyPlaceSchema = z2.object({
   placeId: z2.string().min(1).max(256),
   name: z2.string().min(1).max(128),
@@ -2930,7 +3028,7 @@ var nearbyPlaceSchema = z2.object({
   address: z2.string().max(512).nullable(),
   priceLevel: z2.number().int().min(1).max(4).nullable(),
   cuisine: z2.string().max(64).nullable(),
-  mapUrl: z2.string().max(512).nullable().optional(),
+  mapUrl: placeLinkSchema,
   // Google's rating and review count from the same search result — stored for
   // display (the team's own stars are what weight a spin).
   rating: z2.number().min(1).max(5).nullable().optional(),
@@ -2982,6 +3080,27 @@ async function addNearbyPlaces(wheelId, userId, places) {
     computeDistancesFor(wheelId, rows.map((r) => r.id))
   ]);
   return { added: rows.length, duplicates, ids: rows.map((r) => r.id) };
+}
+function wheelWeights(wheel, rests, ratingRows, spinFacts, ids, now) {
+  const lastLunchAt = /* @__PURE__ */ new Map();
+  if (spinFacts) lunchStats(spinFacts).byRestaurant.forEach((l, id) => lastLunchAt.set(id, l.lastLunchAt));
+  return placeWeights({
+    ids,
+    fairness: wheel.fairnessMode,
+    rotate: wheel.rotateCuisines,
+    lastLunchAt,
+    cuisineOf: new Map(rests.map((r) => [r.id, r.tags.find((t2) => t2.category === "cuisine")?.id ?? null])),
+    averages: averageMapFromRows(ratingRows),
+    now
+  });
+}
+async function requireVoting(wheelId, userId) {
+  const [wheel, isMember] = await Promise.all([getWheelById(wheelId), isWheelMember(wheelId, userId)]);
+  if (!wheel) throw new TRPCError3({ code: "NOT_FOUND" });
+  if (!isMember) throw new TRPCError3({ code: "FORBIDDEN" });
+  if (!wheel.isShared || !wheel.votingEnabled) {
+    throw new TRPCError3({ code: "PRECONDITION_FAILED", message: "Voting is off on this wheel" });
+  }
 }
 var appRouter = router({
   system: systemRouter,
@@ -3291,7 +3410,7 @@ var appRouter = router({
           originLabel: source.originLabel ?? "Office"
         });
       }
-      await updateWheel(newId, { sourceWheelId: input.id });
+      await updateWheel(newId, { sourceWheelId: input.id, votingEnabled: source.votingEnabled });
       const copied = await copyWheelRestaurants(input.id, newId, ctx.user.id, { copyWalkSeconds: sameOrigin });
       return { id: newId, name, restaurants: copied };
     }),
@@ -3313,7 +3432,8 @@ var appRouter = router({
       isShared: z2.boolean().optional(),
       exclusionDays: z2.number().int().min(0).max(30).optional(),
       fairnessMode: z2.boolean().optional(),
-      rotateCuisines: z2.boolean().optional()
+      rotateCuisines: z2.boolean().optional(),
+      votingEnabled: z2.boolean().optional()
     })).mutation(async ({ ctx, input }) => {
       const wheel = await getWheelById(input.id);
       if (!wheel) throw new TRPCError3({ code: "NOT_FOUND" });
@@ -3326,7 +3446,8 @@ var appRouter = router({
         inviteToken: newInviteToken,
         exclusionDays: input.exclusionDays,
         fairnessMode: input.fairnessMode,
-        rotateCuisines: input.rotateCuisines
+        rotateCuisines: input.rotateCuisines,
+        votingEnabled: input.votingEnabled
       });
       return { success: true, inviteToken: newInviteToken ?? wheel.inviteToken ?? null };
     }),
@@ -3482,7 +3603,7 @@ var appRouter = router({
       name: z2.string().min(1).max(128),
       notes: z2.string().max(500).nullable(),
       tagIds: z2.array(z2.number()),
-      mapUrl: z2.string().max(512).nullable().optional(),
+      mapUrl: placeLinkSchema,
       // When the name came from "Look up" on a pasted Maps link, the client
       // passes the resolved place id through. Storing it is what lets opening
       // hours (and later detail refreshes) work for hand-added restaurants —
@@ -3519,7 +3640,7 @@ var appRouter = router({
       const added = await addRestaurants(input.wheelId, ctx.user.id, names);
       return { added, skipped };
     }),
-    update: protectedProcedure.input(z2.object({ id: z2.number(), name: z2.string().min(1).max(128), notes: z2.string().max(500).nullable(), tagIds: z2.array(z2.number()), mapUrl: z2.string().max(512).nullable().optional() })).mutation(async ({ ctx, input }) => {
+    update: protectedProcedure.input(z2.object({ id: z2.number(), name: z2.string().min(1).max(128), notes: z2.string().max(500).nullable(), tagIds: z2.array(z2.number()), mapUrl: placeLinkSchema })).mutation(async ({ ctx, input }) => {
       const restaurant = await getRestaurantById(input.id);
       if (!restaurant) throw new TRPCError3({ code: "NOT_FOUND" });
       const wheel = await getWheelById(restaurant.wheelId);
@@ -3831,6 +3952,24 @@ var appRouter = router({
   }),
   // ─── Spins ───────────────────────────────────────────────────────────────────
   spins: router({
+    // What each place weighs before today's votes, and why, for the "This round"
+    // panel. Every place on the wheel: which of them are in play, and the votes,
+    // change under the panel while it is open, and it works those in itself
+    // (shared/odds `roundOdds`). Asked for only when the panel opens.
+    weights: protectedProcedure.input(z2.object({ wheelId: z2.number() })).query(async ({ ctx, input }) => {
+      const [wheel, isMember] = await Promise.all([
+        getWheelById(input.wheelId),
+        isWheelMember(input.wheelId, ctx.user.id)
+      ]);
+      if (!wheel) throw new TRPCError3({ code: "NOT_FOUND" });
+      if (!isMember) throw new TRPCError3({ code: "FORBIDDEN" });
+      const [rests, ratingRows, spinFacts] = await Promise.all([
+        getRestaurantsByWheel(input.wheelId),
+        getWheelRatingRows(input.wheelId),
+        wheel.fairnessMode || wheel.rotateCuisines ? getSpinFacts(input.wheelId) : void 0
+      ]);
+      return wheelWeights(wheel, rests, ratingRows, spinFacts, rests.map((r) => r.id), /* @__PURE__ */ new Date());
+    }),
     // Server-authoritative spin: the server picks the winner among the eligible
     // restaurants and records it, so a shared wheel can't be tampered with from
     // the client. The candidate ids are the restaurants currently on the
@@ -3887,41 +4026,8 @@ var appRouter = router({
           message: blockedOnlyByHours ? "Every restaurant on this wheel is closed right now." : "No eligible restaurants to spin"
         });
       }
-      const votes = voteCounts(session);
-      const hasVotes = votes.size > 0;
-      const ratings = averageMapFromRows(ratingRows);
-      const hasRatings = ratings.size > 0;
-      let restaurantId;
-      if (wheel.fairnessMode || wheel.rotateCuisines || hasVotes || hasRatings) {
-        const lunches = spinFacts ? lunchStats(spinFacts).byRestaurant : /* @__PURE__ */ new Map();
-        let base;
-        if (wheel.fairnessMode) {
-          base = computeWeights(
-            eligible.map((id2) => ({ restaurantId: id2, lastPickedAt: lunches.get(id2)?.lastLunchAt ?? null }))
-          );
-        } else {
-          base = eligible.map((id2) => ({ restaurantId: id2, weight: 1 }));
-        }
-        if (wheel.rotateCuisines) {
-          const cuisineOf = new Map(rests.map((r) => [r.id, r.tags.find((t2) => t2.category === "cuisine")?.id ?? null]));
-          const cuisineLastPicked = /* @__PURE__ */ new Map();
-          lunches.forEach(({ lastLunchAt }, restaurantId2) => {
-            const c = cuisineOf.get(restaurantId2);
-            if (c == null) return;
-            const cur = cuisineLastPicked.get(c);
-            if (!cur || lastLunchAt > cur) cuisineLastPicked.set(c, lastLunchAt);
-          });
-          base = applyCuisineRotation(
-            base,
-            eligible.map((id2) => ({ restaurantId: id2, cuisineId: cuisineOf.get(id2) ?? null })),
-            cuisineLastPicked
-          );
-        }
-        base = applyStarWeights(base, ratings);
-        restaurantId = pickWeighted(applyVoteWeights(base, votes));
-      } else {
-        restaurantId = pickWinner(eligible);
-      }
+      const base = wheelWeights(wheel, rests, ratingRows, spinFacts, eligible, now);
+      const restaurantId = pickWeighted(applyVoteWeights(base, voteCounts(session)));
       const [id] = await Promise.all([
         recordSpin(input.wheelId, restaurantId, ctx.user.id),
         clearRoundVotes(input.wheelId),
@@ -4008,14 +4114,12 @@ var appRouter = router({
     // changed on their other phone, into the opposite of what they are looking
     // at. Left out only by a page loaded before `on` existed: those toggle.
     veto: protectedProcedure.input(z2.object({ wheelId: z2.number(), restaurantId: z2.number(), on: z2.boolean().optional() })).mutation(async ({ ctx, input }) => {
-      const isMember = await isWheelMember(input.wheelId, ctx.user.id);
-      if (!isMember) throw new TRPCError3({ code: "FORBIDDEN" });
+      await requireVoting(input.wheelId, ctx.user.id);
       await setRoundMark(input.wheelId, "veto", input.restaurantId, ctx.user.id, input.on);
       return { success: true };
     }),
     vote: protectedProcedure.input(z2.object({ wheelId: z2.number(), restaurantId: z2.number(), on: z2.boolean().optional() })).mutation(async ({ ctx, input }) => {
-      const isMember = await isWheelMember(input.wheelId, ctx.user.id);
-      if (!isMember) throw new TRPCError3({ code: "FORBIDDEN" });
+      await requireVoting(input.wheelId, ctx.user.id);
       await setRoundMark(input.wheelId, "vote", input.restaurantId, ctx.user.id, input.on);
       return { success: true };
     }),
