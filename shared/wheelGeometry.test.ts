@@ -15,7 +15,7 @@ import {
   EASE_STANDARD,
   SPIN_TIMELINE,
   SPIN_TOTAL_MS,
-  labelBlurPx,
+  labelOpacity,
   landingRotationDeg,
   normalizeDeg,
   paneCenterDeg,
@@ -42,11 +42,11 @@ const POINTER_ANGLES = [270, 180, 0, 90, 37.5];
 
 describe("timeline", () => {
   it("sums to the total only because recede and unroll overlap", () => {
-    const { windupMs, travelMs, decayMs, recedeMs, unrollDelayMs, unrollMs } = SPIN_TIMELINE;
+    const { windupMs, travelMs, decayMs, beatMs, recedeMs, unrollDelayMs, unrollMs } = SPIN_TIMELINE;
     // The phases end to end overshoot the total by the part of the recede the
     // unroll runs over: the unroll starts partway into the recede.
-    expect(windupMs + travelMs + decayMs + recedeMs + unrollMs - SPIN_TOTAL_MS).toBe(recedeMs - unrollDelayMs);
-    expect(windupMs + travelMs + decayMs + unrollDelayMs + unrollMs).toBe(SPIN_TOTAL_MS);
+    expect(windupMs + travelMs + decayMs + beatMs + recedeMs + unrollMs - SPIN_TOTAL_MS).toBe(recedeMs - unrollDelayMs);
+    expect(windupMs + travelMs + decayMs + beatMs + unrollDelayMs + unrollMs).toBe(SPIN_TOTAL_MS);
   });
 
   // The owner's call (2026-11, third round): ~1s had no room to slow down in,
@@ -250,32 +250,22 @@ describe("angles", () => {
   });
 });
 
-describe("label blur", () => {
-  it("keeps the name under the pointer perfectly sharp", () => {
-    expect(labelBlurPx(0)).toBe(0);
-    expect(labelBlurPx(22.5)).toBe(0);
-    expect(labelBlurPx(-22.5)).toBe(0);
+describe("label opacity in the zoom", () => {
+  it("keeps the name under the pointer at full strength", () => {
+    expect(labelOpacity(0)).toBe(1);
+    expect(labelOpacity(22.5)).toBe(1);
+    expect(labelOpacity(-22.5)).toBe(1);
   });
 
-  it("reaches 6px at the frame edge and never exceeds it", () => {
-    expect(labelBlurPx(60)).toBeCloseTo(6, 6);
-    expect(labelBlurPx(-60)).toBeCloseTo(6, 6);
-    expect(labelBlurPx(90)).toBeLessThanOrEqual(6);
-  });
-
-  it("ramps monotonically between the two anchors", () => {
-    let prev = -1;
-    for (let d = 22.5; d <= 60; d += 2.5) {
-      const b = labelBlurPx(d);
-      expect(b).toBeGreaterThanOrEqual(prev);
-      prev = b;
+  it("only ever fades with distance, and never to nothing", () => {
+    let prev = 1;
+    for (let d = 22.5; d <= 90; d += 2.5) {
+      const o = labelOpacity(d);
+      expect(o).toBeLessThanOrEqual(prev);
+      expect(o).toBeGreaterThanOrEqual(0.35 - 1e-9);
+      expect(labelOpacity(-d)).toBe(o);
+      prev = o;
     }
-  });
-
-  it("scales down with speed, so a stopped wheel has no motion blur at all", () => {
-    expect(labelBlurPx(60, 1)).toBeCloseTo(6, 6);
-    expect(labelBlurPx(60, 0.5)).toBeCloseTo(3, 6);
-    expect(labelBlurPx(60, 0)).toBe(0);
   });
 });
 
@@ -295,13 +285,13 @@ describe("visibleLabels", () => {
     }
   });
 
-  it("always keeps the pane under the pointer, at zero blur", () => {
+  it("always keeps the pane under the pointer, at full strength", () => {
     for (let rot = 0; rot < 360; rot += 3) {
       const v = visibleLabels(8, rot, POINTER);
       const nearest = [...v].sort((a, b) => Math.abs(a.distanceDeg) - Math.abs(b.distanceDeg))[0];
       expect(nearest).toBeDefined();
       expect(Math.abs(nearest!.distanceDeg)).toBeLessThanOrEqual(paneSweepDeg(8) / 2);
-      expect(nearest!.blurPx).toBe(0);
+      expect(nearest!.opacity).toBe(1);
     }
   });
 
@@ -337,7 +327,7 @@ describe("landingRotationDeg", () => {
       const seen = visibleLabels(8, rotation, pointerDeg);
       const under = seen.find((l) => l.index === 0);
       expect(under).toBeDefined();
-      expect(under!.blurPx).toBe(0);
+      expect(under!.opacity).toBe(1);
       expect(Math.abs(under!.distanceDeg)).toBeLessThan(1e-6);
       // Never more than the four the spec allows on screen at once.
       expect(seen.length).toBeLessThanOrEqual(4);
@@ -624,9 +614,9 @@ describe("cubicBezier", () => {
 });
 
 describe("SPIN_REVEAL_DELAY_MS — teammates never learn the result first", () => {
-  it("covers the on-time landing (3s) plus the unroll, after the reply's trip back", () => {
+  it("covers the on-time landing, the beat and the unroll, after the reply's trip back", () => {
     expect(SPIN_REVEAL_DELAY_MS).toBeGreaterThanOrEqual(
-      REPLY_ALLOWANCE_MS + SPIN_TARGET_MS + SPIN_TIMELINE.unrollDelayMs + SPIN_TIMELINE.unrollMs,
+      REPLY_ALLOWANCE_MS + SPIN_TARGET_MS + SPIN_TIMELINE.beatMs + SPIN_TIMELINE.unrollDelayMs + SPIN_TIMELINE.unrollMs,
     );
   });
 

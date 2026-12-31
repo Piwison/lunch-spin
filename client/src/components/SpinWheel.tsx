@@ -54,7 +54,7 @@ interface SpinWheelProps {
   zoomed?: boolean;
   /** The pane that won, once the wheel has landed. Takes the persimmon wash. */
   winnerId?: number | null;
-  /** The result is up: the disc drops back and blurs behind the display type. */
+  /** The result is up: the camera pulls out and the disc stands clear of it. */
   receded?: boolean;
   /**
    * No camera: the wheel turns where it stands, at the size it stands.
@@ -152,7 +152,7 @@ const ZOOM_POINTER_Y = 44;
 const HUB_ZOOM_SCALE = 0.26;
 
 /**
- * Where an `inPlace` wheel goes when its result is up: directly above the sheet
+ * Where the wheel goes when its result is up: directly above the sheet
  * when there is room, and never higher than the page's own header.
  *
  * The sheet is not measured. It mounts in the same commit this moves in, and a
@@ -194,17 +194,22 @@ export default function SpinWheel({
   const angleRef = useRef(0);
   const rafRef = useRef(0);
   const lastRef = useRef(0);
-  const speedRef = useRef(0);
   const zoomedRef = useRef(zoomed);
-  const zoomScaleRef = useRef(1);
   const labelRefs = useRef<(HTMLDivElement | null)[]>([]);
   const pointerIndexRef = useRef(-1);
-  /** Last written display/blur per label, so identical writes are skipped. */
-  const labelStateRef = useRef<{ shown: boolean; blur: number }[]>([]);
+  /** Last written display/opacity per label, so identical writes are skipped. */
+  const labelStateRef = useRef<{ shown: boolean; opacity: number }[]>([]);
+  const pointerSvgRef = useRef<SVGSVGElement>(null);
+  const tickRef = useRef<Animation | null>(null);
+  /** The pane it stopped on, lit from the instant it stops: the parent only
+   *  hears about it a beat later. */
+  const [landedId, setLandedId] = useState<WheelSegment["id"] | null>(null);
   const [restRotation, setRestRotation] = useState(0);
   const onPointerIndexChangeRef = useRef(onPointerIndexChange);
   onPointerIndexChangeRef.current = onPointerIndexChange;
   const reducedMotion = useReducedMotion();
+  const isSpinningRef = useRef(isSpinning);
+  isSpinningRef.current = isSpinning;
 
   /**
    * The list this wheel is spinning, held still for the length of the spin.
@@ -296,8 +301,11 @@ export default function SpinWheel({
   const [zoomRun, setZoomRun] = useState(0);
   /** From the frame's top to the bottom of the page: where the zoomed disc ends. */
   const [toPageEnd, setToPageEnd] = useState(0);
-  /** The frame's top in the viewport, for an `inPlace` wheel's lift. */
+  /** The frame's top in the viewport, for the lift when a result is up. */
   const [frameTop, setFrameTop] = useState(0);
+  /** The highest the lift may go: inside whatever scrolls the page, which cuts
+   *  off anything above it (on a desktop that starts under the tabs). */
+  const [ceiling, setCeiling] = useState(RESULT_TOP_PX);
 
   useLayoutEffect(() => {
     const el = frameRef.current;
@@ -314,6 +322,9 @@ export default function SpinWheel({
       setZoomRun(window.innerHeight - dockPx - ZOOM_CENTRE_INSET - (top + ZOOM_POINTER_Y));
       setToPageEnd(window.innerHeight - top);
       setFrameTop(top);
+      let box = el.parentElement;
+      while (box && !/auto|scroll/.test(getComputedStyle(box).overflowY)) box = box.parentElement;
+      setCeiling(Math.max(RESULT_TOP_PX, box ? box.getBoundingClientRect().top + 14 : 0));
     };
     measure();
     const ro = new ResizeObserver(measure);
@@ -332,14 +343,14 @@ export default function SpinWheel({
    * The single write that turns the wheel.
    *
    * One custom property drives the disc, the label ring and every label's
-   * counter-rotation. In the zoomed state it also repaints the per-label blur —
+   * counter-rotation. In the zoomed state it also repaints each label's opacity —
    * but only for the handful of labels within ±60° of the pointer, because
    * everything else is not in the DOM's way at all.
    */
   const applyRotation = (deg: number) => {
     angleRef.current = deg;
     rotRef.current?.style.setProperty("--rot", `${deg}deg`);
-    if (zoomedRef.current) paintLabelBlur(deg);
+    if (zoomedRef.current) paintLabels(deg);
     reportPointerIndex(deg);
   };
 
@@ -385,27 +396,36 @@ export default function SpinWheel({
     const idx = Math.floor(normalizeDeg(POINTER_DEG - deg) / sweep) % n;
     if (idx === pointerIndexRef.current) return;
     pointerIndexRef.current = idx;
+    tick();
     onPointerIndexChangeRef.current?.(idx);
   };
 
   /**
-   * Per-label motion blur, by angular distance from the pointer.
-   *
-   * Never applied to the layer: the name under the pointer is always the
-   * sharpest thing on screen while the rim smears. Written straight to the DOM
-   * rather than through state, because this runs every frame.
-   *
-   * Blur and type are both inside the scaled camera, so the on-screen 6px the
-   * spec asks for is 6/scale locally.
+   * The pointer is knocked aside by every pane edge that passes it. At speed the
+   * knocks run together and it leans; as the wheel slows they come apart, and
+   * the last few are what says it is about to stop.
    */
-  const paintLabelBlur = (deg: number) => {
+  const tick = () => {
+    if (!isSpinningRef.current || reducedMotion) return;
+    tickRef.current?.cancel();
+    tickRef.current =
+      pointerSvgRef.current?.animate(
+        [{ transform: "rotate(-20deg)" }, { transform: "rotate(0deg)" }],
+        { duration: 170, easing: "cubic-bezier(0.3, 0, 0.3, 1)" },
+      ) ?? null;
+  };
+
+  /**
+   * Which labels are drawn in the zoom, and how strongly: full under the
+   * pointer, quieter the further round they are. Written straight to the DOM
+   * rather than through state, because this runs every frame.
+   */
+  const paintLabels = (deg: number) => {
     const count = segmentsRef.current.length;
     if (!count) return;
-    const speedFactor = Math.max(0, Math.min(speedRef.current / FREE_SPIN_SPEED, 1));
     const shown = new Map(
-      visibleLabels(count, deg, POINTER_DEG, speedFactor).map((l) => [l.index, l])
+      visibleLabels(count, deg, POINTER_DEG).map((l) => [l.index, l])
     );
-    const scale = zoomScaleRef.current || 1;
     for (let i = 0; i < count; i++) {
       const el = labelRefs.current[i];
       if (!el) continue;
@@ -413,9 +433,9 @@ export default function SpinWheel({
       // Writing the same value again still invalidates style and layout, and
       // this runs 60 times a second across every label. Only write on change.
       const prev = labelStateRef.current[i];
-      const nextBlur = l ? Math.round(l.blurPx * 4) / 4 : 0;
-      if (prev && prev.shown === !!l && prev.blur === nextBlur) continue;
-      labelStateRef.current[i] = { shown: !!l, blur: nextBlur };
+      const opacity = l ? Math.round(l.opacity * 20) / 20 : 0;
+      if (prev && prev.shown === !!l && prev.opacity === opacity) continue;
+      labelStateRef.current[i] = { shown: !!l, opacity };
       if (!l) {
         // `display` rather than `visibility`: a hidden-but-displayed label still
         // takes part in layout and compositing, and each one of these is a
@@ -426,16 +446,14 @@ export default function SpinWheel({
         continue;
       }
       el.style.display = "contents";
-      // Blur the TEXT, not the wrapper. The wrapper spans the whole disc — 935px
-      // once the camera is in — and blurring a layer that size costs orders of
-      // magnitude more than blurring the glyphs sitting in it.
       const inner = el.firstElementChild as HTMLElement | null;
-      if (inner) inner.style.filter = nextBlur > 0.01 ? `blur(${nextBlur / scale}px)` : "none";
+      if (inner) inner.style.opacity = String(opacity);
     }
   };
 
   useEffect(() => {
     if (!isSpinning || segmentsRef.current.length === 0) return;
+    setLandedId(null);
 
     const startedAt = performance.now();
     const startAngle = angleRef.current;
@@ -464,9 +482,17 @@ export default function SpinWheel({
       return { targetIndex, count: segs.length };
     };
 
+    /** Stop, light the pane, and let that be seen before the result covers it. */
+    let beat = 0;
     const land = () => {
       settleAt(targetAngle);
-      if (landSegment) onSpinEndRef.current(landSegment);
+      const landed = landSegment;
+      if (!landed) return;
+      setLandedId(landed.id);
+      beat = window.setTimeout(
+        () => onSpinEndRef.current(landed),
+        reducedMotion ? 0 : SPIN_TIMELINE.beatMs,
+      );
     };
 
     /** Decay position at `elapsed` ms into the fixed stop. */
@@ -495,7 +521,6 @@ export default function SpinWheel({
       }
 
       if (phase === "free") {
-        speedRef.current = FREE_SPIN_SPEED;
         const next = angleRef.current + FREE_SPIN_SPEED * (now - lastRef.current);
         lastRef.current = now;
         if (answeredAt == null && targetIdRef.current != null) answeredAt = now;
@@ -547,13 +572,11 @@ export default function SpinWheel({
       // stop is the curve — there is no settle bounce to set the disc moving
       // again once it has come to rest.
       const { p, angle } = decayAt(now - decayFrom);
-      speedRef.current = Math.abs(angle - angleRef.current) / Math.max(now - lastRef.current, 1);
       lastRef.current = now;
       applyRotation(angle);
       if (p < 1) {
         rafRef.current = requestAnimationFrame(frame);
       } else {
-        speedRef.current = 0;
         land();
       }
     };
@@ -583,7 +606,10 @@ export default function SpinWheel({
 
     lastRef.current = startedAt;
     rafRef.current = requestAnimationFrame(reducedMotion ? reducedFrame : frame);
-    return () => cancelAnimationFrame(rafRef.current);
+    return () => {
+      cancelAnimationFrame(rafRef.current);
+      window.clearTimeout(beat);
+    };
   }, [isSpinning, reducedMotion]);
 
   const count = segments.length;
@@ -651,20 +677,22 @@ export default function SpinWheel({
   const contactX = centerX;
   const contactY = 0;
   const discLeft = centerX - discPx / 2;
-  const active = zoomed && !reducedMotion && !inPlace;
+  /** The camera is in for the spin only. With the result it pulls back out, so
+   *  the whole wheel and the pane that won stand above the sheet. It used to
+   *  stay in and blur the disc away behind glass: at the one moment that says
+   *  WHICH pane won, there was a pale smudge where the pane had been. */
+  const active = zoomed && !receded && !reducedMotion && !inPlace;
   const lift =
-    inPlace && receded && !reducedMotion
-      ? Math.max(RESULT_TOP_PX, Math.min(frameTop, window.innerHeight - RESULT_SHEET_PX - discPx)) - frameTop
+    receded && !reducedMotion
+      ? Math.max(ceiling, Math.min(frameTop, window.innerHeight - RESULT_SHEET_PX - discPx)) - frameTop
       : 0;
-  const dropBack = receded && !reducedMotion && !inPlace;
-  // The recede is applied outermost so it moves the whole camera back rather
-  // than fighting the zoom's transform-origin at the pointer.
-  const recede = dropBack ? "translateY(52px) scale(0.94) " : lift ? `translateY(${lift}px)` : "";
   // One transform: park the contact point at (frame centre, ZOOM_POINTER_Y) and
   // scale about it. No rotation — see POINTER_DEG.
   const camera = active
-    ? `${recede}translate(${frameW / 2 - contactX}px, ${ZOOM_POINTER_Y - contactY}px) scale(${zoomScale})`
-    : recede || "none";
+    ? `translate(${frameW / 2 - contactX}px, ${ZOOM_POINTER_Y - contactY}px) scale(${zoomScale})`
+    : lift
+      ? `translateY(${lift}px)`
+      : "none";
 
   /**
    * Whether the wheel is moving, and therefore whether its layers are worth
@@ -685,15 +713,14 @@ export default function SpinWheel({
     ? ({ willChange: "transform", backfaceVisibility: "hidden" } as const)
     : undefined;
 
-  const winnerIndex = winnerId == null ? -1 : segments.findIndex((s) => s.id === winnerId);
+  const litId = winnerId ?? (holding ? landedId : null);
+  const winnerIndex = litId == null ? -1 : segments.findIndex((s) => s.id === litId);
   const winnerSweep = count ? 360 / count : 0;
   const winnerStartDeg = winnerIndex >= 0 ? winnerIndex * winnerSweep : 0;
-  const winnerEndDeg = winnerStartDeg + winnerSweep;
 
   useEffect(() => {
     zoomedRef.current = active;
-    zoomScaleRef.current = zoomScale;
-    // Leaving the zoom returns every label to full size and no blur; entering it
+    // Leaving the zoom returns every label to full strength; entering it
     // culls immediately rather than waiting for the next animation frame.
     // Both arms clear the cache in the same breath as they touch the DOM. The
     // cache is only sound while it is the ONLY writer: an unbraced else once let
@@ -701,13 +728,13 @@ export default function SpinWheel({
     // cache still said "culled" and the culling never re-engaged.
     labelStateRef.current = [];
     if (active) {
-      paintLabelBlur(angleRef.current);
+      paintLabels(angleRef.current);
     } else {
       labelRefs.current.forEach((el) => {
         if (!el) return;
         el.style.display = "";
         const inner = el.firstElementChild as HTMLElement | null;
-        if (inner) inner.style.filter = "none";
+        if (inner) inner.style.opacity = "";
       });
     }
   });
@@ -759,14 +786,9 @@ export default function SpinWheel({
         // its floating toolbar, and nothing fixed can cover it, so the disc ran
         // on there below the fade and stopped dead at the browser's own edge.
         clipPath:
-          active && toPageEnd > discPx
+          zoomed && !inPlace && !reducedMotion && toPageEnd > discPx
             ? `inset(-100vh -100vw ${Math.round(discPx - toPageEnd)}px)`
             : undefined,
-        // No mask either. It existed to feather the hard edge the clip left on
-        // the receded disc — but a mask clips to its own element's box, so with
-        // the disc overflowing the frame it simply put the rectangle back, one
-        // soft gradient later. Nothing to feather now: the disc is a circle and
-        // its own blur dissolves the rim.
       }}
     >
       {frameW > 0 && (
@@ -784,15 +806,7 @@ export default function SpinWheel({
               // The contact point in the disc's own coordinates: top centre.
               // Scaling about it is what keeps the pane being read still.
               transformOrigin: "50% 0%",
-              // The recede has to stop SHORT of erasing the wheel. At 14px and
-              // half opacity it was effectively gone, which left the result
-              // sheet floating on bare ground with nothing to refract — the
-              // exact reason the glass read flat. It is the sheet's material
-              // now, so it stays legibly present behind it.
-              filter: dropBack ? "blur(7px)" : "none",
-              opacity: dropBack ? 0.72 : 1,
-              transition:
-                "transform var(--dur-zoom) var(--ease-zoom), filter var(--dur-recede) var(--ease-standard), opacity var(--dur-recede) var(--ease-standard)",
+              transition: "transform var(--dur-zoom) var(--ease-zoom)",
               willChange: active ? "transform" : undefined,
             }}
           >
@@ -821,22 +835,6 @@ export default function SpinWheel({
               }}
             />
 
-            {/* The winning pane takes the persimmon wash on landing, its two
-                edges lit. Drawn as its own conic so it rides --rot with the disc
-                and needs no second source of truth for where the pane is. */}
-            {winnerIndex >= 0 && (
-              <div
-                aria-hidden="true"
-                className="absolute inset-0 rounded-full pointer-events-none"
-                style={{
-                  ...promote,
-                  transform: "rotate(var(--rot))",
-                  backgroundImage: `conic-gradient(from 90deg, transparent 0deg ${winnerStartDeg}deg, var(--pane-win-edge) ${winnerStartDeg}deg ${winnerStartDeg + 0.6}deg, var(--pane-win) ${winnerStartDeg + 0.6}deg ${winnerEndDeg - 0.6}deg, var(--pane-win-edge) ${winnerEndDeg - 0.6}deg ${winnerEndDeg}deg, transparent ${winnerEndDeg}deg 360deg)`,
-                  transition: "opacity var(--dur-view) var(--ease-standard)",
-                }}
-              />
-            )}
-
             {/* Warm highlight. A lighting effect on the frame, not on the disc,
                 so it stays put while the wheel turns underneath it.
 
@@ -848,6 +846,26 @@ export default function SpinWheel({
               className="absolute inset-0 rounded-full pointer-events-none"
               style={{ ...promote, backgroundImage: "var(--wheel-highlight)" }}
             />
+
+            {/* The winning pane fills with persimmon and steps out of the disc
+                toward the pointer. Its own conic, so it rides --rot with the
+                disc and needs no second source of truth for where the pane is.
+                The step is applied after the turn: up, whatever the angle.
+                Every stop ramps, because a hard one is drawn as a staircase. */}
+            {winnerIndex >= 0 && (
+              <div
+                aria-hidden="true"
+                className="absolute inset-0 rounded-full pointer-events-none pane-won"
+              >
+                <div
+                  className="absolute inset-0 rounded-full"
+                  style={{
+                    transform: "rotate(var(--rot))",
+                    backgroundImage: `conic-gradient(from ${90 + winnerStartDeg}deg, transparent 0.1deg, var(--brand) 0.5deg, var(--brand-2) ${winnerSweep - 0.5}deg, transparent ${winnerSweep - 0.1}deg)`,
+                  }}
+                />
+              </div>
+            )}
 
             {/* Labels.
                 Radial at rest AND in the zoom — the same box, the same size, the
@@ -892,6 +910,8 @@ export default function SpinWheel({
                 // band hold more of a name; on screen the camera multiplies it
                 // straight back to the size it has always rendered at.
                 const labelScale = metrics.typeScale * (active ? typeHold : 1);
+                const won = i === winnerIndex;
+                const quiet = winnerIndex >= 0 && !won ? 0.45 : 1;
                 /** One label span. Identical geometry for the number and the
                  *  name, so a crossfade between them cannot shift anything. */
                 const labelStyle = (muted: boolean): CSSProperties => ({
@@ -918,12 +938,12 @@ export default function SpinWheel({
                   // 12px closes the counters and the name turns into a blob —
                   // and these labels sit on translucent glass, the hardest
                   // contrast case in the app, where a blob is unreadable.
-                  fontWeight: 500,
+                  fontWeight: won ? 600 : 500,
                   // Positive tracking, not the Latin display's negative: on an
                   // arc, adjacent CJK glyphs otherwise touch and the strokes run
                   // together.
                   letterSpacing: "0.02em",
-                  color: muted ? "var(--body-warm)" : "var(--ink-warm)",
+                  color: won ? "var(--on-accent)" : muted ? "var(--body-warm)" : "var(--ink-warm)",
                   overflow: "hidden",
                   textOverflow: "ellipsis",
                   // Size joins the transition. The type is the same on screen
@@ -985,7 +1005,7 @@ export default function SpinWheel({
                         className="block absolute"
                         style={{
                           ...labelStyle(tier.muted && !active),
-                          opacity: tier.indexOnly && !active ? 0 : 1,
+                          opacity: tier.indexOnly && !active ? 0 : quiet,
                         }}
                       >
                         {seg.label}
@@ -996,7 +1016,7 @@ export default function SpinWheel({
                         <span
                           aria-hidden="true"
                           className="block absolute"
-                          style={{ ...labelStyle(true), opacity: active ? 0 : 1 }}
+                          style={{ ...labelStyle(true), opacity: active ? 0 : quiet }}
                         >
                           {i + 1}
                         </span>
@@ -1054,7 +1074,8 @@ export default function SpinWheel({
               <div
                 className="flex flex-col items-center justify-center"
                 style={{
-                  opacity: active ? 0 : 1,
+                  // Gone with the result up too: how many were in play is over.
+                  opacity: active || winnerIndex >= 0 ? 0 : 1,
                   // Out faster than the camera, so the number is gone before the
                   // names arrive rather than fading through them.
                   transition: `opacity ${active ? "180ms" : "var(--dur-zoom)"} var(--ease-standard)`,
@@ -1080,7 +1101,6 @@ export default function SpinWheel({
           <div
             className="absolute z-20"
             style={{
-              opacity: dropBack ? 0 : 1,
               // 32x30, apex DOWN, biting into the top rim rather than floating
               // above it — that overlap is what frees the disc to use the full
               // frame width instead of reserving a gutter for the pointer. It
@@ -1090,10 +1110,12 @@ export default function SpinWheel({
               top: active ? ZOOM_POINTER_Y : contactY + 9 * metrics.scale + lift,
               transform: "translate(-50%, -50%)",
               transition:
-                "left var(--dur-zoom) var(--ease-zoom), top var(--dur-zoom) var(--ease-zoom), opacity var(--dur-recede) var(--ease-standard)",
+                "left var(--dur-zoom) var(--ease-zoom), top var(--dur-zoom) var(--ease-zoom)",
             }}
           >
             <svg
+              ref={pointerSvgRef}
+              style={{ transformOrigin: "50% 10%" }}
               width={32 * metrics.scale}
               height={30 * metrics.scale}
               viewBox="0 0 32 30"
@@ -1102,8 +1124,9 @@ export default function SpinWheel({
             >
               <path
                 d="M16 29L3 3L29 3Z"
-                fill="var(--brand)"
-                stroke="var(--paper)"
+                // On the lit pane persimmon on persimmon is no pointer at all.
+                fill={winnerIndex >= 0 ? "var(--on-accent)" : "var(--brand)"}
+                stroke={winnerIndex >= 0 ? "var(--brand)" : "var(--paper)"}
                 strokeWidth="1.5"
                 strokeLinejoin="round"
               />

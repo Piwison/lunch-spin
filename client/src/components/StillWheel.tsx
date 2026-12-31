@@ -46,11 +46,6 @@ export default function StillWheel({
     `repeating-conic-gradient(from 90deg, var(--pane-gap) 0deg 1.1deg, transparent 1.1deg ${sweep}deg)`,
     `conic-gradient(from 90deg, ${fill})`,
   ];
-  if (won)
-    layers.unshift(
-      // Every stop ramps: a hard one is drawn as a staircase.
-      `conic-gradient(from 90deg, transparent 0.1deg, var(--pane-win-edge) 0.45deg 0.7deg, var(--pane-win) 1.05deg ${sweep - 0.45}deg, var(--pane-win-edge) ${sweep - 0.1}deg ${sweep + 0.15}deg, transparent ${sweep + 0.5}deg)`
-    );
   return (
     <div
       className={className}
@@ -77,6 +72,17 @@ export default function StillWheel({
           className="absolute inset-0 rounded-full"
           style={{ backgroundImage: "var(--wheel-highlight)" }}
         />
+        {won && (
+          /* SpinWheel's winning pane, standing where that one stopped. */
+          <div
+            aria-hidden="true"
+            className="absolute inset-0 rounded-full"
+            style={{
+              transform: `translateY(-6px) rotate(${turn}deg)`,
+              backgroundImage: `conic-gradient(from 90deg, transparent 0.1deg, var(--brand) 0.5deg, var(--brand-2) ${sweep - 0.5}deg, transparent ${sweep - 0.1}deg)`,
+            }}
+          />
+        )}
         {children}
         <svg
           aria-hidden="true"
@@ -88,8 +94,8 @@ export default function StillWheel({
         >
           <path
             d="M16 29L3 3L29 3Z"
-            fill="var(--brand)"
-            stroke="var(--paper)"
+            fill={won ? "var(--on-accent)" : "var(--brand)"}
+            stroke={won ? "var(--brand)" : "var(--paper)"}
             strokeWidth="1.5"
             strokeLinejoin="round"
           />

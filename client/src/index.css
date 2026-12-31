@@ -319,8 +319,11 @@
   /* The gap between panes. It is the GROUND showing through, which is what makes
      the panes read as separate petals rather than a pie cut by hairlines. */
   --pane-gap: #f6f2ec;
-  --pane-heavy: rgb(255 255 255 / 0.78);
-  --pane-light: rgb(255 255 255 / 0.4);
+  /* Paper and a warm sand, both solid. They were two whites at two opacities,
+     which on this ground came to a 3% step: the wheel read as one pale disc,
+     and with the camera in it was most of the screen. */
+  --pane-heavy: #fffdf9;
+  --pane-light: #f6e3d3;
   --wheel-highlight: linear-gradient(
     135deg,
     rgb(255 255 255 / 0.55),
@@ -329,8 +332,6 @@
   );
   /* Warm, like the paper it falls on: a cool shadow here reads as grey dirt. */
   --wheel-shadow: 0 18px 44px rgb(84 58 38 / 0.17), 0 2px 8px rgb(84 58 38 / 0.07);
-  --pane-win: oklch(from var(--brand) l c h / 0.22);
-  --pane-win-edge: oklch(from var(--brand) l c h / 0.75);
 }
 
 /* ── Dark: same system at inverted value ──
@@ -433,10 +434,8 @@
 
   --wheel-hairline: rgb(0 0 0 / 0.3);
   --pane-gap: #191b20;
-  /* Glass as white at 8–12%, per the dark recipe — not the light alphas, which
-     render as opaque grey card on charcoal. */
-  --pane-heavy: rgb(255 255 255 / 0.12);
-  --pane-light: rgb(255 255 255 / 0.06);
+  --pane-heavy: #373a43;
+  --pane-light: #25272e;
   --wheel-highlight: linear-gradient(
     135deg,
     rgb(255 255 255 / 0.1),
@@ -444,8 +443,6 @@
     oklch(from var(--brand) l c h / 0.12)
   );
   --wheel-shadow: 0 24px 60px rgb(0 0 0 / 0.5);
-  --pane-win: oklch(from var(--brand) l c h / 0.3);
-  --pane-win-edge: oklch(from var(--brand) l c h / 0.85);
 }
 
 /* ─── Base Reset ────────────────────────────────────────────────────────────── */
@@ -1131,9 +1128,18 @@
   animation: unroll var(--dur-unroll) var(--ease-standard) var(--dur-unroll-delay, 160ms) both;
 }
 
+/* The pane the wheel stopped on: it lights, and steps out toward the pointer. */
+@keyframes pane-won {
+  from { opacity: 0; transform: translateY(0); }
+}
+.pane-won {
+  transform: translateY(-6px);
+  animation: pane-won 260ms var(--ease-standard);
+}
+
 /* Respect users who prefer reduced motion. */
 @media (prefers-reduced-motion: reduce) {
-  .reveal, .animate-orb-spin, .tab-enter, .fade-in, .animate-unroll {
+  .reveal, .pane-won, .animate-orb-spin, .tab-enter, .fade-in, .animate-unroll {
     animation: none !important;
   }
   /* Under reduced motion the result appears; it does not unroll. */

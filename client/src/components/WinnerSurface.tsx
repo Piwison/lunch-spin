@@ -1,11 +1,11 @@
 import { Check, Clock3, MapPin, RotateCw } from "lucide-react";
-import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import DisplayName from "@/components/DisplayName";
 import { useLang } from "@/i18n";
 import { Button } from "@/components/ui/button";
 
 interface WinnerSurfaceProps {
-  /** The winning restaurant's name. Set full bleed, with no card around it. */
+  /** The winning restaurant's name. */
   name: string;
   /** Which place, when closing this hands its name on to today's answer. */
   restaurantId?: number;
@@ -38,39 +38,17 @@ interface WinnerSurfaceProps {
 }
 
 /**
- * The result.
+ * The result: a card under the wheel that has just stopped.
  *
- * No card frame and no modal: the camera is still holding its zoom on the wheel
- * behind this, the disc has dropped back and blurred, and the winning pane
- * unrolls in place into display type. A card here would put a border around the
- * one moment the whole app exists for.
+ * No modal and no scrim. The disc stands clear above this with the winning pane
+ * lit, so pointer, pane and name read down one line, and the card names what the
+ * wheel shows. It is paper: it was glass over a blurred disc, which left the
+ * name on a pale smudge and the pane that won impossible to make out.
  *
- * Shared by WheelApp and GuestWheel. They previously carried two near-identical
- * copies of this overlay, which is why the guest wheel kept drifting a release
- * behind — the vote-once and read-only rules differ between them, but none of
- * the presentation does.
+ * Shared by the app, the guest wheel and the landing demo.
  */
 /** How far the panel has to travel before letting go dismisses it. */
 const DISMISS_AFTER_PX = 90;
-
-/**
- * Secondary actions ON the sheet.
- *
- * Deliberately not `glass-chip`. Stacking glass on glass gives you two flat
- * panels — the chip's blur has only the sheet's own uniform fill behind it, so
- * it cannot refract anything and reads as a lighter rectangle. On a glass
- * surface the sheet IS the material; the controls on it are drawn with a
- * highlight and a hairline instead.
- */
-const GHOST_ON_GLASS: CSSProperties = {
-  minHeight: 56,
-  borderRadius: "var(--radius-control)",
-  color: "var(--ink-warm)",
-  fontSize: 15,
-  background: "rgb(255 255 255 / 0.34)",
-  boxShadow: "inset 0 0 0 1px var(--glass-sheet-border), inset 0 1px 0 var(--glass-inner-top)",
-  transitionDuration: "var(--dur-tap)",
-};
 
 export default function WinnerSurface({
   name,
@@ -143,14 +121,6 @@ export default function WinnerSurface({
       aria-modal="true"
       aria-label={t("wheel.result.aria", { name })}
       onClick={onDismiss}
-      style={{
-        // No scrim. There used to be a gradient here fading the ground up from
-        // the bottom, because the result was type sitting on bare page with
-        // nothing behind it — you could read the Spin button straight through
-        // the copy. The result is a real glass sheet now, so it occludes what
-        // it covers and the wheel above it is left alone.
-        background: "transparent",
-      }}
     >
       {/* Two nested boxes on purpose. `animate-unroll` animates `transform`, and
           a CSS animation beats an inline style on the same property — putting
@@ -171,13 +141,8 @@ export default function WinnerSurface({
           transition: dragFrom.current === null ? "transform var(--dur-sheet-out) var(--ease-settle)" : "none",
         }}
       >
-      {/* The sheet.
-          This is the first glass in the app with real content behind it — the
-          receded wheel — which is the only reason it reads as glass at all. A
-          glass panel over the flat ground can only be a paler rectangle: blur
-          a uniform colour and you get the same uniform colour back. */}
       <div
-        className="glass-sheet px-6 flex flex-col items-start gap-5 w-full max-w-lg mx-auto animate-unroll"
+        className="bg-paper rounded-sheet px-6 flex flex-col items-center gap-5 w-full max-w-lg mx-auto text-center animate-unroll"
         style={{
           paddingTop: 12,
           // A card, round on all four corners, not a drawer squared off against
@@ -185,13 +150,14 @@ export default function WinnerSurface({
           // page still shows behind the floating toolbar, and nothing fixed
           // reaches it — so the squared edge stood in mid-air.
           paddingBottom: "max(1.25rem, env(safe-area-inset-bottom))",
+          boxShadow: "var(--glass-card-shadow)",
         }}
       >
         {/* Grabber. Says "this can be pushed down" without a label, and gives
             the gesture a visible home even though it works anywhere. */}
         <div
           aria-hidden="true"
-          className="self-center"
+          
           style={{
             width: 40,
             height: 4,
@@ -202,12 +168,12 @@ export default function WinnerSurface({
           }}
         />
         <div className="w-full">
-          <p className="type-eyebrow mb-3" style={{ color: "var(--ink-warm)" }}>
+          <p className="type-eyebrow mb-2" style={{ color: "var(--ink-warm)" }}>
             {eyebrow ?? t("wheel.result.today")}
           </p>
-          <DisplayName name={name} leavesAs={restaurantId} />
+          <DisplayName name={name} maxPx={60} leavesAs={restaurantId} />
           {meta && (
-            <div className="type-meta mt-4" style={{ color: "var(--body)" }}>
+            <div className="type-meta mt-3 flex justify-center" style={{ color: "var(--body)" }}>
               {meta}
             </div>
           )}
@@ -215,7 +181,7 @@ export default function WinnerSurface({
 
         {isClosingSoon && (
           <div
-            className="glass-chip flex items-center gap-2 px-4 py-3 w-full"
+            className="flex items-center justify-center gap-2"
             style={{ color: "var(--destructive)" }}
           >
             <Clock3 size={15} className="flex-shrink-0" />
@@ -244,23 +210,13 @@ export default function WinnerSurface({
           )}
           <div className="flex gap-2.5">
             {!readOnly && (
-              <button
-                onClick={onRespin}
-                disabled={respinDisabled}
-                className="flex-1 flex items-center justify-center gap-2 font-semibold transition-transform active:scale-[var(--press-scale)] disabled:opacity-40"
-                style={GHOST_ON_GLASS}
-              >
+              <Button variant="outline" className="flex-1" onClick={onRespin} disabled={respinDisabled}>
                 <RotateCw size={16} /> {t("wheel.result.respin")}
-              </button>
+              </Button>
             )}
-            <button
-              autoFocus={readOnly}
-              onClick={onDirections}
-              className="flex-1 flex items-center justify-center gap-2 font-semibold transition-transform active:scale-[var(--press-scale)]"
-              style={GHOST_ON_GLASS}
-            >
+            <Button variant="outline" className="flex-1" autoFocus={readOnly} onClick={onDirections}>
               <MapPin size={16} /> {t("wheel.result.directions")}
-            </button>
+            </Button>
           </div>
         </div>
       </div>
