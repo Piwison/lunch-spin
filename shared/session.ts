@@ -119,17 +119,6 @@ export function roundOrder(
   return [...kept, ...added.map((p) => p.id)];
 }
 
-/** Who is ahead among the places still on the wheel, ties included. Null until
- *  one of them has a vote. */
-export function leadingPlaces(
-  votes: ReadonlyMap<number, number>,
-  inPlay: readonly number[],
-): { ids: number[]; votes: number } | null {
-  const most = Math.max(0, ...inPlay.map((id) => votes.get(id) ?? 0));
-  if (most === 0) return null;
-  return { ids: inPlay.filter((id) => votes.get(id) === most), votes: most };
-}
-
 /** Drop vetoed restaurants from a candidate list. */
 export function applyVetoes(candidateIds: number[], vetoed: Iterable<number>): number[] {
   const set = new Set(vetoed);
@@ -154,17 +143,18 @@ export function applyDietary<T extends DietaryFilterable>(restaurants: T[], excl
   return restaurants.filter((r) => !r.tags.some((t) => set.has(t.id)));
 }
 
-// How much each vote adds to a restaurant's spin weight.
-export const VOTE_WEIGHT = 3;
+/** What each vote adds, as a multiple of the place's own weight. */
+const VOTE_BOOST = 3;
 
 /**
- * Fold votes into base spin weights (uniform or fairness-derived): each vote
- * adds `voteWeight` to that restaurant's slice, so a popular pick is favoured
- * without guaranteeing it.
+ * Fold votes into the spin weights: one vote makes a place 4x as likely, two 7x.
+ * Favoured, never guaranteed. It multiplies because it used to ADD 3, which is
+ * the same thing on a plain wheel (weight 1) and next to nothing in fairness
+ * mode, where weights run to 31.
  */
-export function applyVoteWeights(base: Weighted[], votes: Map<number, number>, voteWeight = VOTE_WEIGHT): Weighted[] {
+export function applyVoteWeights(base: Weighted[], votes: Map<number, number>): Weighted[] {
   return base.map((w) => ({
     restaurantId: w.restaurantId,
-    weight: w.weight + (votes.get(w.restaurantId) ?? 0) * voteWeight,
+    weight: w.weight * (1 + (votes.get(w.restaurantId) ?? 0) * VOTE_BOOST),
   }));
 }

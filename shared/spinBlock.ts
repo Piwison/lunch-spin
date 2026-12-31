@@ -140,3 +140,32 @@ export function diagnoseSpinBlock(input: SpinBlockInput): SpinBlock {
   const worst = byReason.reduce((a, b) => (b[1] > a[1] ? b : a))[0];
   return { reason: worst, counts };
 }
+
+export interface SkippedPlace {
+  id: number;
+  why: "excluded" | "diet" | "closed" | "closingSoon";
+}
+
+/**
+ * The same pipeline, read as the "This round" panel lists it: the places you can
+ * have a say about (a vetoed one included, or the veto could not be taken back),
+ * the ones sitting out with one reason each, and how many the viewer's own
+ * filter hides. "Eaten recently" is the first reason because it is the only one
+ * a tap can undo.
+ */
+export function roundPlaces(input: SpinBlockInput): { rows: number[]; skipped: SkippedPlace[]; filtered: number } {
+  const avoided = new Set(input.dietaryTagIds);
+  const rows = survivors(input, { ...ALL, round: false }).map((r) => r.id);
+  const only = { excluded: false, filters: true, closed: false, closingSoon: false, round: false, diet: false };
+  const shown = new Set(survivors(input, only).map((r) => r.id));
+  const skipped: SkippedPlace[] = [];
+  let filtered = 0;
+  for (const r of input.restaurants) {
+    if (r.isExcluded) skipped.push({ id: r.id, why: "excluded" });
+    else if (!shown.has(r.id)) filtered++;
+    else if (r.tags.some((t) => avoided.has(t.id))) skipped.push({ id: r.id, why: "diet" });
+    else if (r.openStatus === "closed") skipped.push({ id: r.id, why: "closed" });
+    else if (r.tooLate) skipped.push({ id: r.id, why: "closingSoon" });
+  }
+  return { rows, skipped, filtered };
+}

@@ -14,6 +14,8 @@ import { Button } from "@/components/ui/button";
 interface HistoryTabProps {
   wheelId: number;
   onReenabled: () => void;
+  /** Votes count on this wheel, so a neglected place can be voted for. */
+  voting: boolean;
   /** Jump to the Wheel tab — wired to the empty-state CTA. */
   onGoToWheel?: () => void;
 }
@@ -41,7 +43,7 @@ function useDayLabel() {
  * spin counts, "most picked" and "who's been picking" are gone, because they
  * counted spins, and a spin is not a lunch (shared/lunch.ts).
  */
-export default function HistoryTab({ wheelId, onReenabled, onGoToWheel }: HistoryTabProps) {
+export default function HistoryTab({ wheelId, onReenabled, voting, onGoToWheel }: HistoryTabProps) {
   const { t } = useLang();
   const dayLabel = useDayLabel();
   const utils = trpc.useUtils();
@@ -222,7 +224,7 @@ export default function HistoryTab({ wheelId, onReenabled, onGoToWheel }: Histor
         </ol>
       )}
 
-      {stats && stats.length > 0 && (
+      {voting && stats && stats.length > 0 && (
         <ComebackCard
           stats={stats}
           disabled={vote.isPending}
