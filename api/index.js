@@ -374,6 +374,57 @@ function statsFromLunches(rests, lunches) {
   });
 }
 
+// shared/placeLink.ts
+var PLACE_SITES = [
+  // Maps
+  "maps.apple.com",
+  "maps.apple",
+  "maps.app.goo.gl",
+  "openstreetmap.org",
+  "waze.com",
+  "map.naver.com",
+  "map.kakao.com",
+  // Restaurants
+  "tabelog.com",
+  "retty.me",
+  "hotpepper.jp",
+  "gnavi.co.jp",
+  "openrice.com",
+  "ifoodie.tw",
+  "inline.app",
+  "eztable.com",
+  "tripadvisor.com",
+  "tripadvisor.com.tw",
+  "tripadvisor.jp",
+  "yelp.com",
+  "opentable.com",
+  "foursquare.com",
+  "guide.michelin.com"
+];
+var GOOGLE = /^(?:www\.|maps\.)?google\.(?:com|com\.[a-z]{2}|co\.[a-z]{2}|[a-z]{2})$/;
+function isGoogleMaps(u) {
+  const onMaps = u.pathname === "/maps" || u.pathname.startsWith("/maps/");
+  if (u.hostname === "goo.gl") return onMaps;
+  if (u.hostname === "g.co") return u.pathname.startsWith("/kgs/");
+  return GOOGLE.test(u.hostname) && (onMaps || u.hostname.startsWith("maps.") && u.pathname === "/");
+}
+function safePlaceLink(input) {
+  const text2 = input?.trim();
+  if (!text2) return null;
+  let u;
+  try {
+    u = new URL(text2);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== "https:" && u.protocol !== "http:") return null;
+  if (u.username || u.password || u.port) return null;
+  const known = PLACE_SITES.some((site) => u.hostname === site || u.hostname.endsWith(`.${site}`));
+  if (!known && !isGoogleMaps(u)) return null;
+  if (Array.from(u.searchParams.values()).some((v) => /^\s*(?:https?:)?\/\//i.test(v))) return null;
+  return text2.replace(/^http:/i, "https:");
+}
+
 // shared/publicWheel.ts
 function toPublicWheel(w) {
   return { id: w.id, name: w.name, isPublic: w.isPublic, exclusionDays: w.exclusionDays };
@@ -383,7 +434,7 @@ function toPublicRestaurant(r) {
     id: r.id,
     name: r.name,
     notes: r.notes,
-    mapUrl: r.mapUrl,
+    mapUrl: safePlaceLink(r.mapUrl),
     tags: r.tags.map((t2) => ({ id: t2.id, name: t2.name, color: t2.color, category: t2.category }))
   };
 }
@@ -398,17 +449,35 @@ function rankPopularWheels(publicWheels, spinCounts, restaurantCounts, limit) {
   ).slice(0, Math.max(0, limit));
 }
 
+// server/dbPool.ts
+import { createPool } from "mysql2";
+var IDLE_LIMIT_MS = 3e4;
+function createDbPool(uri) {
+  return createPool({ uri, connectionLimit: 10, maxIdle: 9, idleTimeout: IDLE_LIMIT_MS, enableKeepAlive: true });
+}
+function dropIdle(pool, now = Date.now()) {
+  const free = pool._freeConnections;
+  if (!free) return;
+  for (let i = free.length - 1; i >= 0; i--) {
+    const c = free.get(i);
+    if (c && now - c.lastActiveTime > IDLE_LIMIT_MS) c.destroy();
+  }
+}
+
 // server/db.ts
 var _db = null;
+var _pool = null;
 async function getDb() {
   if (!_db && process.env.DATABASE_URL) {
     try {
-      _db = drizzle(process.env.DATABASE_URL);
+      _pool = createDbPool(process.env.DATABASE_URL);
+      _db = drizzle(_pool);
     } catch (error) {
       console.warn("[Database] Failed to connect:", error);
       _db = null;
     }
   }
+  if (_pool) dropIdle(_pool);
   return _db;
 }
 async function upsertUser(user) {
@@ -2922,6 +2991,7 @@ function todayView(rows, now, viewerId) {
   return { today, latestSpin };
 }
 var PRESENCE_TTL_MS = 25e3;
+var placeLinkSchema = z2.string().max(512).nullable().optional().refine((v) => !v?.trim() || safePlaceLink(v) !== null, "Link must go to a known map or restaurant site").transform(safePlaceLink);
 var nearbyPlaceSchema = z2.object({
   placeId: z2.string().min(1).max(256),
   name: z2.string().min(1).max(128),
@@ -2930,7 +3000,7 @@ var nearbyPlaceSchema = z2.object({
   address: z2.string().max(512).nullable(),
   priceLevel: z2.number().int().min(1).max(4).nullable(),
   cuisine: z2.string().max(64).nullable(),
-  mapUrl: z2.string().max(512).nullable().optional(),
+  mapUrl: placeLinkSchema,
   // Google's rating and review count from the same search result — stored for
   // display (the team's own stars are what weight a spin).
   rating: z2.number().min(1).max(5).nullable().optional(),
@@ -3482,7 +3552,7 @@ var appRouter = router({
       name: z2.string().min(1).max(128),
       notes: z2.string().max(500).nullable(),
       tagIds: z2.array(z2.number()),
-      mapUrl: z2.string().max(512).nullable().optional(),
+      mapUrl: placeLinkSchema,
       // When the name came from "Look up" on a pasted Maps link, the client
       // passes the resolved place id through. Storing it is what lets opening
       // hours (and later detail refreshes) work for hand-added restaurants —
@@ -3519,7 +3589,7 @@ var appRouter = router({
       const added = await addRestaurants(input.wheelId, ctx.user.id, names);
       return { added, skipped };
     }),
-    update: protectedProcedure.input(z2.object({ id: z2.number(), name: z2.string().min(1).max(128), notes: z2.string().max(500).nullable(), tagIds: z2.array(z2.number()), mapUrl: z2.string().max(512).nullable().optional() })).mutation(async ({ ctx, input }) => {
+    update: protectedProcedure.input(z2.object({ id: z2.number(), name: z2.string().min(1).max(128), notes: z2.string().max(500).nullable(), tagIds: z2.array(z2.number()), mapUrl: placeLinkSchema })).mutation(async ({ ctx, input }) => {
       const restaurant = await getRestaurantById(input.id);
       if (!restaurant) throw new TRPCError3({ code: "NOT_FOUND" });
       const wheel = await getWheelById(restaurant.wheelId);

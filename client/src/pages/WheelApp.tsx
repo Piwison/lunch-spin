@@ -30,6 +30,7 @@ import { isFirstRun } from "@shared/onboarding";
 import { nextWheelToOpen } from "@shared/bootstrap";
 import { replacesMine, todaysAnswer, withOwnSpin } from "@shared/todaysAnswer";
 import { diagnoseSpinBlock } from "@shared/spinBlock";
+import { directionsUrl } from "@shared/placeLink";
 import { copyIntentUrl, readCopyIntent } from "@shared/copyIntent";
 import { segmentColor } from "@/lib/palette";
 import { primaryTag } from "@shared/primaryTag";
@@ -64,10 +65,6 @@ const EXPLAINER_SPINS = 2;
  *  and came back to find out what lunch is — so just show it. One realtime poll
  *  (3s) past the reveal, plus slack for a slow one. */
 const LIVE_SPIN_MS = SPIN_REVEAL_DELAY_MS + 5_000;
-
-/** Where "Directions" goes: the restaurant's saved map link, else a name search. */
-const mapUrlFor = (name: string, saved: string | null | undefined) =>
-  saved?.trim() || `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(name)}`;
 
 /* `ComponentType`, not `typeof Utensils`: the Wheel tab's icon is drawn in this
    repo rather than borrowed from lucide, and TabRail only ever asks an icon for
@@ -483,7 +480,7 @@ export default function WheelApp() {
   // Open a notification's restaurant in Google Maps — mirrors the result modal's
   // DIRECTIONS: saved mapUrl if present, else a name search.
   const openNotificationMap = (n: { mapUrl: string | null; restaurantName: string }) => {
-    window.open(mapUrlFor(n.restaurantName, n.mapUrl), "_blank", "noopener,noreferrer");
+    window.open(directionsUrl(n.restaurantName, n.mapUrl), "_blank", "noopener,noreferrer");
   };
 
   // On app entry, surface the single newest unread notification as a toast —
@@ -1157,7 +1154,7 @@ export default function WheelApp() {
     const text = [
       t("wheel.share.headline", { name: entry.name }),
       facts.join(" · "),
-      mapUrlFor(entry.name, entry.mapUrl),
+      directionsUrl(entry.name, entry.mapUrl),
     ].filter(Boolean).join("\n");
     setSharing(true);
     const outcome = await shareText(text);
@@ -1193,7 +1190,7 @@ export default function WheelApp() {
   };
 
   const openDirections = (name: string, saved: string | null | undefined) =>
-    window.open(mapUrlFor(name, saved), "_blank", "noopener,noreferrer");
+    window.open(directionsUrl(name, saved), "_blank", "noopener,noreferrer");
 
   const toggleTag = (tagId: number) => {
     setSelectedTagIds((prev) =>

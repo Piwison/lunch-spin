@@ -8,6 +8,7 @@ import { protectedProcedure, publicProcedure, router } from "./_core/trpc";
 import { parseRestaurantList } from "@shared/import";
 import { toPublicRestaurant, toPublicWheel } from "@shared/publicWheel";
 import { pickWinner } from "@shared/pick";
+import { safePlaceLink } from "@shared/placeLink";
 import { applyCuisineRotation, computeWeights, pickWeighted, type Weighted } from "@shared/weight";
 import { applyVoteWeights, dietaryForPresent, excludedDietaryTagIds, vetoedIds, voteCounts } from "@shared/session";
 import { applyStarWeights, averageMapFromRows, clampStars, summarizeRatings } from "@shared/restaurantRating";
@@ -134,6 +135,15 @@ function todayView(rows: Awaited<ReturnType<typeof getSpinsSince>>, now: Date, v
 // Kept ≥ 2.5× the client's ~10s ping interval so one dropped beat doesn't flicker.
 const PRESENCE_TTL_MS = 25_000;
 
+/** A restaurant's link: a map or a restaurant site we know, or nothing. */
+const placeLinkSchema = z
+  .string()
+  .max(512)
+  .nullable()
+  .optional()
+  .refine((v) => !v?.trim() || safePlaceLink(v) !== null, "Link must go to a known map or restaurant site")
+  .transform(safePlaceLink);
+
 /** A place the client picked out of a nearby search, ready to persist. */
 const nearbyPlaceSchema = z.object({
   placeId: z.string().min(1).max(256),
@@ -143,7 +153,7 @@ const nearbyPlaceSchema = z.object({
   address: z.string().max(512).nullable(),
   priceLevel: z.number().int().min(1).max(4).nullable(),
   cuisine: z.string().max(64).nullable(),
-  mapUrl: z.string().max(512).nullable().optional(),
+  mapUrl: placeLinkSchema,
   // Google's rating and review count from the same search result — stored for
   // display (the team's own stars are what weight a spin).
   rating: z.number().min(1).max(5).nullable().optional(),
@@ -877,7 +887,7 @@ export const appRouter = router({
         name: z.string().min(1).max(128),
         notes: z.string().max(500).nullable(),
         tagIds: z.array(z.number()),
-        mapUrl: z.string().max(512).nullable().optional(),
+        mapUrl: placeLinkSchema,
         // When the name came from "Look up" on a pasted Maps link, the client
         // passes the resolved place id through. Storing it is what lets opening
         // hours (and later detail refreshes) work for hand-added restaurants —
@@ -926,7 +936,7 @@ export const appRouter = router({
       }),
 
     update: protectedProcedure
-      .input(z.object({ id: z.number(), name: z.string().min(1).max(128), notes: z.string().max(500).nullable(), tagIds: z.array(z.number()), mapUrl: z.string().max(512).nullable().optional() }))
+      .input(z.object({ id: z.number(), name: z.string().min(1).max(128), notes: z.string().max(500).nullable(), tagIds: z.array(z.number()), mapUrl: placeLinkSchema }))
       .mutation(async ({ ctx, input }) => {
         const restaurant = await getRestaurantById(input.id);
         if (!restaurant) throw new TRPCError({ code: "NOT_FOUND" });

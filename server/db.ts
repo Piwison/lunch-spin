@@ -23,18 +23,23 @@ import { computeExclusions, DEFAULT_EXCLUSION_DAYS } from "@shared/exclusion";
 import { statsFromLunches, type RestaurantStat } from "@shared/stats";
 import { lunchStats, type SpinFacts } from "@shared/lunch";
 import { rankPopularWheels } from "@shared/publicWheel";
+import { createDbPool, dropIdle } from "./dbPool";
 
 let _db: ReturnType<typeof drizzle> | null = null;
+let _pool: ReturnType<typeof createDbPool> | null = null;
 
 export async function getDb() {
   if (!_db && process.env.DATABASE_URL) {
     try {
-      _db = drizzle(process.env.DATABASE_URL);
+      _pool = createDbPool(process.env.DATABASE_URL);
+      _db = drizzle(_pool);
     } catch (error) {
       console.warn("[Database] Failed to connect:", error);
       _db = null;
     }
   }
+  // Every query starts here, so none is ever sent down a forgotten connection.
+  if (_pool) dropIdle(_pool);
   return _db;
 }
 

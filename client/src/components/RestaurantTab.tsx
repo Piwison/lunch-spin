@@ -33,6 +33,7 @@ import { walkDisplayMinutes } from "@shared/nearby";
 import { userError } from "@/lib/userError";
 import { devicePlaceLanguage } from "@/lib/placeLanguage";
 import { DAY_MS, taipeiDayIndex } from "@shared/lunch";
+import { safePlaceLink } from "@shared/placeLink";
 
 /** Loose check: does this string look like a Google Maps link worth resolving? */
 const looksLikeMapLink = (s: string) =>
@@ -328,6 +329,10 @@ export default function RestaurantTab({ wheelId, isOwner, onRestaurantsChange, d
   const submitForm = () => {
     if (!form.name.trim()) return;
     const mapUrl = form.mapUrl.trim() || null;
+    if (mapUrl && !safePlaceLink(mapUrl)) {
+      setFormError(t("places.form.linkSite"));
+      return;
+    }
     if (editId !== null) {
       updateRestaurant.mutate({ id: editId, name: form.name.trim(), notes: form.notes || null, tagIds: form.tagIds, mapUrl });
     } else {
@@ -764,8 +769,8 @@ export default function RestaurantTab({ wheelId, isOwner, onRestaurantsChange, d
                   {r.tags.map((tag) => (
                     <span key={tag.id} className="px-2.5 py-1" style={{ borderRadius: "var(--radius-chip)", background: tag.color + "18", color: tag.color, border: `1px solid ${tag.color}35`, fontSize: 15, fontWeight: 500 }}>{tagLabel(tag.name, t, tag.category)}</span>
                   ))}
-                  {r.mapUrl && (
-                    <a href={r.mapUrl} target="_blank" rel="noopener noreferrer" className="flex items-center gap-1.5 px-1" style={{ color: "var(--brand-text)", fontSize: 15, fontWeight: 500 }}>
+                  {safePlaceLink(r.mapUrl) && (
+                    <a href={safePlaceLink(r.mapUrl)!} target="_blank" rel="noopener noreferrer" className="flex items-center gap-1.5 px-1" style={{ color: "var(--brand-text)", fontSize: 15, fontWeight: 500 }}>
                       <Navigation size={12} />{t("places.detail.directions")}
                     </a>
                   )}

@@ -45,7 +45,7 @@ export default function HistoryTab({ wheelId, onReenabled, onGoToWheel }: Histor
   const { t } = useLang();
   const dayLabel = useDayLabel();
   const utils = trpc.useUtils();
-  const { data: history, isLoading } = trpc.spins.history.useQuery({ wheelId });
+  const { data: history, isError, isFetching, refetch } = trpc.spins.history.useQuery({ wheelId });
   const { data: restaurants } = trpc.restaurants.list.useQuery({ wheelId });
   const { data: stats } = trpc.stats.getRestaurantStats.useQuery({ wheelId });
   const { data: ratingSummaries } = trpc.restaurants.ratings.useQuery({ wheelId });
@@ -111,7 +111,28 @@ export default function HistoryTab({ wheelId, onReenabled, onGoToWheel }: Histor
         )}
       </div>
 
-      {isLoading ? (
+      {!history && isError ? (
+        /* Not the empty state: "no lunches yet" is a claim about the team, and
+           a request that failed cannot make it. */
+        <div className="flex flex-col items-center text-center py-12 gap-4" role="alert">
+          <div>
+            <p className="type-section mb-1.5" style={{ color: "var(--ink-warm)" }}>
+              {t("history.failed.title")}
+            </p>
+            <p className="text-sm text-muted-foreground">{t("history.failed.body")}</p>
+          </div>
+          <Button
+            disabled={isFetching}
+            onClick={() => {
+              void refetch();
+              void utils.stats.invalidate();
+              void utils.restaurants.ratings.invalidate({ wheelId });
+            }}
+          >
+            <RefreshCw size={15} /> {t("history.failed.action")}
+          </Button>
+        </div>
+      ) : !history ? (
         <div className="flex flex-col gap-2">
           {[1, 2, 3].map((i) => (
             <div key={i} className="h-20 animate-pulse" style={{ borderRadius: "var(--radius-card)", background: "var(--muted)" }} />

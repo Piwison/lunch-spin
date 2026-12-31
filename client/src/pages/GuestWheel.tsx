@@ -6,6 +6,7 @@ import { getLoginUrl } from "@/const";
 import { segmentColor } from "@/lib/palette";
 import { primaryTag } from "@shared/primaryTag";
 import { trpc } from "@/lib/trpc";
+import { directionsUrl } from "@shared/placeLink";
 import { pickWinner, rememberPick, stillInPlay } from "@shared/pick";
 import { shouldPromptSignup } from "@shared/onboarding";
 import { copyIntentUrl } from "@shared/copyIntent";
@@ -107,9 +108,8 @@ export default function GuestWheel() {
   }, [showResult]);
 
   const openDirections = (segment: WheelSegment) => {
-    const saved = restaurants?.find((r) => r.id === segment.id)?.mapUrl?.trim();
-    const url = saved || `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(segment.label)}`;
-    window.open(url, "_blank", "noopener,noreferrer");
+    const saved = restaurants?.find((r) => r.id === segment.id)?.mapUrl;
+    window.open(directionsUrl(segment.label, saved), "_blank", "noopener,noreferrer");
   };
 
   // ── Loading ────────────────────────────────────────────────────────────────
