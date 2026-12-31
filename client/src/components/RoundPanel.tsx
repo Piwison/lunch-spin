@@ -1,4 +1,4 @@
-import { ChevronRight, RotateCcw } from "lucide-react";
+import { ChartPie, RotateCcw } from "lucide-react";
 import { Fragment, useState, type RefObject } from "react";
 import { roundOdds, type PlaceWeight } from "@shared/odds";
 import { roundOrder, voteCounts, type SessionState } from "@shared/session";
@@ -139,7 +139,8 @@ function RoundBody({
   onSpin,
 }: RoundPanelProps) {
   const { t } = useLang();
-  // Read afresh on every opening: a spin, a rating or a setting changes it.
+  // Already here when the sheet opens: the Wheel tab reads it ahead and again
+  // after anything that changes it. Opening checks once more behind the numbers.
   const weights = trpc.spins.weights.useQuery({ wheelId }, { staleTime: 0, refetchOnMount: "always" });
   const [held, setHeld] = useState<number[]>([]);
 
@@ -226,9 +227,9 @@ function RoundBody({
                   {off ? (
                     <span className="type-meta flex-shrink-0" style={metaStyle}>{t("wheel.round.off")}</span>
                   ) : (
-                    odds && (
+                    !weights.isError && (
                       <span className="text-xl font-bold tabular-nums flex-shrink-0" style={sectionStyle}>
-                        {percent(share)}
+                        {odds ? percent(share) : <span aria-hidden="true" className="inline-block h-4 w-10 rounded-full bg-muted animate-pulse" />}
                       </span>
                     )
                   )}
@@ -341,30 +342,36 @@ function RoundBody({
   );
 }
 
-/** The way in: one line above the wheel. How many are in play is on the hub. */
+/**
+ * The way in: a small button in the corner the disc leaves free, so it takes no
+ * room from the wheel. The odds are something you look up, not something you have
+ * to pass on the way to Spin. The number on it is today's votes.
+ */
 export function RoundEntry({
   ref,
-  skipped,
   votes,
   onOpen,
 }: {
   ref: RefObject<HTMLButtonElement | null>;
-  skipped: number;
   votes: number;
   onOpen: () => void;
 }) {
   const { t } = useLang();
-  const facts = [
-    skipped > 0 && t("wheel.round.skipping", { n: skipped }),
+  const label = [
+    t("wheel.round.see"),
     votes > 0 && t(votes === 1 ? "wheel.round.votes.one" : "wheel.round.votes.other", { n: votes }),
-  ].filter(Boolean);
+  ].filter(Boolean).join(", ");
   return (
-    <Button ref={ref} variant="secondary" size="md" className="w-full max-w-sm justify-between" onClick={onOpen} aria-haspopup="dialog">
-      <span className="font-semibold whitespace-nowrap">{t("wheel.round.title")}</span>
-      <span className="flex items-center gap-1 min-w-0 type-meta" style={metaStyle}>
-        <span className="truncate">{facts.join(" · ") || t("wheel.round.see")}</span>
-        <ChevronRight size={15} />
-      </span>
+    <Button ref={ref} variant="secondary" size="icon" onClick={onOpen} aria-haspopup="dialog" aria-label={label} title={label}>
+      <ChartPie className="size-5" />
+      {votes > 0 && (
+        <span
+          aria-hidden="true"
+          className="absolute -top-1 -right-1 min-w-5 h-5 px-1 rounded-full bg-ink-warm text-paper text-xs font-semibold leading-5 tabular-nums"
+        >
+          {votes}
+        </span>
+      )}
     </Button>
   );
 }

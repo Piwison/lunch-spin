@@ -36,11 +36,11 @@ Drizzle's `drizzle/meta/_journal.json` being populated means a migration was
 Google OAuth's `redirect_uri` is built from a fixed `APP_ORIGIN` (prod), so a Vercel
 PR *preview* can't sign in — the signed-in app (where almost every feature lives) is
 only verifiable on a deployed origin with a matching OAuth client. That is exactly
-what the `staging` branch + its isolated Vercel project / DB / OAuth client are for.
+what the `staging` branch + its own DB / OAuth client are for.
 Full recipe: **STAGING.md**.
 
 - [ ] Merge (or push) the feature branch into **`staging`** → Vercel auto-deploys the
-      staging project (same as `main` does for prod).
+      staging branch (same as `main` does for prod).
 - [ ] On the staging URL, **sign in with Google for real** and click through the actual
       change against isolated data — on your phone if it's mobile UX.
 - [ ] Only once staging looks right do you proceed to merge into `main`. `staging` is a

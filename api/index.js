@@ -2107,7 +2107,10 @@ var SPIN_TIMELINE = {
    *  one more second of slowing down"): at 0.7s the curve had no room to read
    *  as a curve; at 3s the whole spin was too long. */
   decayMs: 1700,
-  /** Disc drops back 52px and blurs to 14px at 50% opacity. */
+  /** The disc at rest with its pane lit, before anything covers it: the moment
+   *  you see it stop on something. */
+  beatMs: 420,
+  /** The camera pulls back and the disc lifts clear of the result. */
   recedeMs: 320,
   /** The unroll starts partway into the recede — see SPIN_TOTAL_MS. */
   unrollDelayMs: 160,
@@ -2119,7 +2122,7 @@ var SPIN_TIMELINE = {
   reducedMs: 400
 };
 var SPIN_TARGET_MS = 2100;
-var SPIN_TOTAL_MS = SPIN_TIMELINE.windupMs + SPIN_TIMELINE.travelMs + SPIN_TIMELINE.decayMs + SPIN_TIMELINE.unrollDelayMs + SPIN_TIMELINE.unrollMs;
+var SPIN_TOTAL_MS = SPIN_TIMELINE.windupMs + SPIN_TIMELINE.travelMs + SPIN_TIMELINE.decayMs + SPIN_TIMELINE.beatMs + SPIN_TIMELINE.unrollDelayMs + SPIN_TIMELINE.unrollMs;
 var FREE_SPIN_SPEED = 2.4;
 function cubicBezier(x1, y1, x2, y2) {
   const curve = (a, b, t2) => {
@@ -2150,7 +2153,7 @@ var DECAY_ARC_DEG = FREE_SPIN_SPEED * SPIN_TIMELINE.decayMs / DECAY_PEAK;
 var MAX_ALIGN_MS = 360 / FREE_SPIN_SPEED;
 var REPLY_ALLOWANCE_MS = 500;
 var SPIN_REVEAL_DELAY_MS = Math.ceil(
-  REPLY_ALLOWANCE_MS + SPIN_TARGET_MS + SPIN_TIMELINE.unrollDelayMs + SPIN_TIMELINE.unrollMs
+  REPLY_ALLOWANCE_MS + SPIN_TARGET_MS + SPIN_TIMELINE.beatMs + SPIN_TIMELINE.unrollDelayMs + SPIN_TIMELINE.unrollMs
 );
 
 // shared/bootstrap.ts

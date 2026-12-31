@@ -37,7 +37,10 @@ export const SPIN_TIMELINE = {
    *  one more second of slowing down"): at 0.7s the curve had no room to read
    *  as a curve; at 3s the whole spin was too long. */
   decayMs: 1700,
-  /** Disc drops back 52px and blurs to 14px at 50% opacity. */
+  /** The disc at rest with its pane lit, before anything covers it: the moment
+   *  you see it stop on something. */
+  beatMs: 420,
+  /** The camera pulls back and the disc lifts clear of the result. */
   recedeMs: 320,
   /** The unroll starts partway into the recede — see SPIN_TOTAL_MS. */
   unrollDelayMs: 160,
@@ -64,6 +67,7 @@ export const SPIN_TOTAL_MS =
   SPIN_TIMELINE.windupMs +
   SPIN_TIMELINE.travelMs +
   SPIN_TIMELINE.decayMs +
+  SPIN_TIMELINE.beatMs +
   SPIN_TIMELINE.unrollDelayMs +
   SPIN_TIMELINE.unrollMs;
 
@@ -81,7 +85,7 @@ export const FREE_SPIN_SPEED = 2.4;
 /** Full size out to here; beyond FAR_DEG a label is not rendered at all. */
 const SHARP_DEG = 22.5;
 const FAR_DEG = 60;
-const MAX_BLUR_PX = 6;
+const FAR_OPACITY = 0.35;
 
 export interface Pane {
   index: number;
@@ -137,24 +141,23 @@ export function panes(count: number): Pane[] {
 }
 
 /**
- * Motion blur for one label, by angular distance from the pointer.
+ * How present one label is in the zoom, by angular distance from the pointer.
  *
- * Sharp out to ±22.5°, ramping to 6px at ±60°. Never applied to the whole
- * layer: the name under the pointer is always the sharpest thing on screen.
- * `speedFactor` (0..1) tracks the deceleration, so a stopped wheel has no blur.
+ * Full out to ±22.5°, easing to 0.35 at ±60°. The neighbours used to blur
+ * instead, and on a phone two smeared names either side of a sharp one read as
+ * a rendering fault, not as focus.
  */
-export function labelBlurPx(distanceDeg: number, speedFactor = 1): number {
+export function labelOpacity(distanceDeg: number): number {
   const d = Math.abs(distanceDeg);
-  if (d <= SHARP_DEG) return 0;
-  const t = Math.min((d - SHARP_DEG) / (FAR_DEG - SHARP_DEG), 1);
-  return t * MAX_BLUR_PX * Math.max(0, Math.min(speedFactor, 1));
+  const t = Math.max(0, Math.min((d - SHARP_DEG) / (FAR_DEG - SHARP_DEG), 1));
+  return 1 - t * (1 - FAR_OPACITY);
 }
 
 export interface VisibleLabel {
   index: number;
   /** Signed degrees from the pointer; 0 means dead under it. */
   distanceDeg: number;
-  blurPx: number;
+  opacity: number;
 }
 
 /**
@@ -167,15 +170,14 @@ export interface VisibleLabel {
 export function visibleLabels(
   count: number,
   rotationDeg: number,
-  pointerDeg: number,
-  speedFactor = 1
+  pointerDeg: number
 ): VisibleLabel[] {
   const out: VisibleLabel[] = [];
   for (let index = 0; index < count; index++) {
     const onScreen = paneCenterDeg(index, count) + rotationDeg;
     const distanceDeg = signedAngleDeg(pointerDeg, onScreen);
     if (Math.abs(distanceDeg) > FAR_DEG) continue;
-    out.push({ index, distanceDeg, blurPx: labelBlurPx(distanceDeg, speedFactor) });
+    out.push({ index, distanceDeg, opacity: labelOpacity(distanceDeg) });
   }
   return out.sort((a, b) => Math.abs(a.distanceDeg) - Math.abs(b.distanceDeg)).slice(0, 4);
 }
@@ -577,6 +579,7 @@ export const REPLY_ALLOWANCE_MS = 500;
 export const SPIN_REVEAL_DELAY_MS = Math.ceil(
   REPLY_ALLOWANCE_MS +
     SPIN_TARGET_MS +
+    SPIN_TIMELINE.beatMs +
     SPIN_TIMELINE.unrollDelayMs +
     SPIN_TIMELINE.unrollMs,
 );

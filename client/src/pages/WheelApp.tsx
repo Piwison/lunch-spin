@@ -23,7 +23,7 @@ import WheelMembers from "@/components/WheelMembers";
 import { TabRail, type TabRailItem } from "@/components/TabRail";
 import RoundPanel, { RoundEntry } from "@/components/RoundPanel";
 import { toast } from "sonner";
-import { X, AlertTriangle, MapPin, Clock, RefreshCw, Plus, Utensils, History, LogOut, Star, Sun, Moon, Footprints, Settings, Bell, Trash2, Languages, Send } from "lucide-react";
+import { X, AlertTriangle, MapPin, RefreshCw, Plus, Utensils, History, LogOut, Star, Sun, Moon, Footprints, Settings, Bell, Trash2, Languages, Send } from "lucide-react";
 import { filterRestaurantsByDistance, filterRestaurantsByTags } from "@shared/filter";
 import { applyDietary, applyRoundOps, EMPTY_SESSION, excludedDietaryTagIds, vetoedIds, type SessionState } from "@shared/session";
 import { isFirstRun } from "@shared/onboarding";
@@ -947,6 +947,19 @@ export default function WheelApp() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resultOnScreen]);
 
+  /**
+   * The odds, read before anyone asks for them. The "This round" sheet used to
+   * start this request when it opened and show no numbers until it came back.
+   * Read again after whatever moves them: a spin, a place put back or added, a
+   * rating, a rule. Kept for as long as the page is, since nothing on screen
+   * holds it. A failure only means the sheet asks again itself.
+   */
+  useEffect(() => {
+    if (!seeded || !user || !selectedWheelId || !restaurants || resultOnScreen) return;
+    void utils.spins.weights.prefetch({ wheelId: selectedWheelId }, { staleTime: 0, gcTime: Infinity });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [seeded, user?.id, selectedWheelId, restaurants, ratingSummaries, wheelData?.fairnessMode, wheelData?.rotateCuisines, resultOnScreen]);
+
   /** The spin stands as today's lunch the moment it is made (shared/lunch.ts), so
    *  the tab can turn into the answer as soon as the result is out of the way. */
   const settleOwnSpin = (id: number, segment: WheelSegment) => {
@@ -1719,7 +1732,7 @@ export default function WheelApp() {
                     className={cn(
                       "flex flex-col items-center gap-4 px-4 pt-4 max-w-2xl mx-auto md:pb-8",
                       "md:grid md:max-w-4xl md:items-start md:gap-6 md:grid-cols-[minmax(0,1fr)_340px] lg:grid-cols-[minmax(0,1fr)_380px]",
-                      wheelPending || wheelSegments.length > 0 ? "pb-spin-bar" : "pb-8",
+                      wheelPending || wheelSegments.length > 0 ? "max-md:pt-10 pb-spin-bar" : "pb-8",
                     )}
                   >
 
@@ -1730,8 +1743,6 @@ export default function WheelApp() {
                          arrives is the content and nothing moves. It used to be
                          a 72px loader and a grey pill half way down the page. */
                       <div className="w-full flex flex-col items-center gap-5 md:col-start-1 md:row-start-1 md:row-span-5">
-                        {/* Where the "This round" line will be. */}
-                        <div className="min-h-(--control-md)" />
                         <StillWheel places={wheelSegments.length || 8} className="w-full">
                           <WaitingHub />
                         </StillWheel>
@@ -1758,20 +1769,11 @@ export default function WheelApp() {
                       </div>
                     ) : (
                       <div className="w-full flex flex-col items-center gap-5 md:col-start-1 md:row-start-1 md:row-span-5">
-                        {(restaurants?.length ?? 0) > 0 && (
-                          <div className="w-full flex justify-center" style={goneStyle}>
-                            <RoundEntry
-                              ref={roundEntry}
-                              skipped={round.skipped.length + round.rows.length - filteredRestaurants.length}
-                              votes={session.votes.reduce((n, m) => n + m.userIds.length, 0)}
-                              onOpen={() => setRoundOpen(true)}
-                            />
-                          </div>
-                        )}
                         {/* The wheel. The camera holds its zoom from the moment
-                            the spin starts until Lock it in or Respin clears the
-                            result — one owner for that fact, passed down, rather
-                            than the wheel inferring it from its own state. */}
+                            the spin starts until the result is up — one owner for
+                            that fact, passed down, rather than the wheel inferring
+                            it from its own state. */}
+                        <div className="relative w-full max-w-[390px]">
                         <SpinWheel
                           segments={wheelSegments}
                           onSpinEnd={handleSpinEnd}
@@ -1787,6 +1789,16 @@ export default function WheelApp() {
                             ) : undefined
                           }
                         />
+                        {(restaurants?.length ?? 0) > 0 && (
+                          <div className="absolute top-0 right-0 z-20" style={goneStyle}>
+                            <RoundEntry
+                              ref={roundEntry}
+                              votes={session.votes.reduce((n, m) => n + m.userIds.length, 0)}
+                              onOpen={() => setRoundOpen(true)}
+                            />
+                          </div>
+                        )}
+                        </div>
 
                         {(restaurants?.length ?? 0) === 0 ? (
                           /* First run CTA */
@@ -1861,13 +1873,13 @@ export default function WheelApp() {
 
                             {wheelSegments.length === 0 && (
                               <div className="w-full max-w-sm flex flex-col" style={goneStyle}>
-                                /* Name the constraint that is actually holding the
+                                {/* Name the constraint that is actually holding the
                                    wheel, and put the undo for it right here — a
                                    dead end with a disabled button is the one place
                                    in this app a user cannot reason their way out
                                    of, because none of the six causes is visible
                                    from the wheel. `spinBlock` picks the cheapest
-                                   one to lift; the button below undoes exactly it. */
+                                   one to lift; the button below undoes exactly it. */}
                                 <div
                                   className="glass-chip flex flex-col gap-2.5 px-4 py-3 w-full"
                                   style={{ color: "var(--ink-warm)" }}
@@ -2068,15 +2080,12 @@ export default function WheelApp() {
             onDismiss={closeResult}
           >
             {!replay && isEarlySpin && wheelData && wheelData.exclusionDays > 0 && (
-              <div className="glass-chip flex items-start gap-2.5 px-4 py-3 w-full text-left">
-                <Clock size={14} className="flex-shrink-0 mt-0.5" style={{ color: "var(--brand-text)" }} />
-                <span className="type-meta" style={{ color: "var(--body)" }}>
-                  {t(wheelData.exclusionDays === 1 ? "app.result.exclusion.one" : "app.result.exclusion.other", {
-                    name: spinResult.label,
-                    n: wheelData.exclusionDays,
-                  })}
-                </span>
-              </div>
+              <p className="type-meta w-full -mt-2 text-balance" style={{ color: "var(--body)" }}>
+                {t(wheelData.exclusionDays === 1 ? "app.result.exclusion.one" : "app.result.exclusion.other", {
+                  name: spinResult.label,
+                  n: wheelData.exclusionDays,
+                })}
+              </p>
             )}
           </WinnerSurface>
         );
