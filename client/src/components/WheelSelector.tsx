@@ -2,7 +2,7 @@ import { trpc } from "@/lib/trpc";
 import { copyText } from "@/lib/clipboard";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { Plus, Globe, Lock, LogOut, Trash2, Share2, Copy, CopyPlus, Settings, MoreVertical, Check, ChevronDown, Star, MapPin, Users, Eye } from "lucide-react";
+import { Plus, Globe, Lock, LogOut, Trash2, Share2, Copy, CopyPlus, Settings, MoreVertical, Check, ChevronDown, Star, MapPin, Eye } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import {
@@ -81,15 +81,29 @@ function exclusionOptionsFor(current: number) {
   return [...EXCLUSION_OPTIONS, current].sort((a, b) => a - b);
 }
 
-/** Per-wheel actions, consolidated into one kebab menu so they can never overlap
- *  the row's select target (the old always-on icon cluster caused tap-hijack on
- *  mobile). Shared by the desktop rail and the mobile switcher sheet. */
-/** Group heading inside the settings dialog — turns one long flat list of
- *  controls into scannable sections (Basics / Sharing / Spin rules / Distance). */
-function SettingsSection({ children }: { children: React.ReactNode }) {
+/** One section of the settings sheet: its heading, then full-width rows with a
+ *  hairline between them. No boxes, so the words get the whole width. */
+function SettingsGroup({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <div className="type-eyebrow pt-2 first:pt-0" style={{ color: "var(--ink-warm)" }}>
-      {children}
+    <section>
+      <h3 className="type-eyebrow mb-1" style={{ color: "var(--ink-warm)" }}>{title}</h3>
+      <div className="divide-y divide-border [&>*]:py-3">{children}</div>
+    </section>
+  );
+}
+
+/** Copy and Share for a link. The URL itself is not shown: at this width only
+ *  its first dozen characters fit, which say nothing. */
+function LinkButtons({ kind, onCopy, onShare }: { kind: "invite" | "public"; onCopy: () => void; onShare: () => void }) {
+  const { t } = useLang();
+  return (
+    <div className="grid grid-cols-2 gap-2">
+      <Button size="md" variant="outline" className="px-2" onClick={onCopy}>
+        <Copy size={14} /> {t(`settings.${kind}.copyTitle`)}
+      </Button>
+      <Button size="md" variant="outline" className="px-2" onClick={onShare}>
+        <Share2 size={14} /> {t(`settings.${kind}.shareTitle`)}
+      </Button>
     </div>
   );
 }
@@ -121,7 +135,7 @@ function SwitchRow({
       className={`flex items-center justify-between gap-3 min-h-11 ${disabled ? "cursor-not-allowed" : "cursor-pointer"}`}
     >
       <span className="flex flex-col gap-0.5 min-w-0">
-        <span className="text-sm text-muted-foreground">{label}</span>
+        <span className="text-[0.9375rem] text-foreground">{label}</span>
         {description && <span className="type-meta text-muted-foreground">{description}</span>}
       </span>
       <Switch id={id} checked={checked} onCheckedChange={onCheckedChange} disabled={disabled} />
@@ -129,6 +143,9 @@ function SwitchRow({
   );
 }
 
+/** Per-wheel actions, consolidated into one kebab menu so they can never overlap
+ *  the row's select target (the old always-on icon cluster caused tap-hijack on
+ *  mobile). Shared by the desktop rail and the mobile switcher sheet. */
 function WheelActionsMenu({
   wheel,
   isOwner,
@@ -234,6 +251,25 @@ function CopyCountNote({ wheelId }: { wheelId: number }) {
   );
 }
 
+/** What the settings sheet edits. Flat on purpose: `isChanged` compares it field by field. */
+type WheelForm = {
+  id: number;
+  name: string;
+  isShared: boolean;
+  isPublic: boolean;
+  exclusionDays: number;
+  fairnessMode: boolean;
+  rotateCuisines: boolean;
+  votingEnabled: boolean;
+  distanceEnabled: boolean;
+  originLabel: string;
+  originLat: number | null;
+  originLng: number | null;
+};
+
+const isChanged = (a: WheelForm, b: WheelForm) =>
+  (Object.keys(a) as (keyof WheelForm)[]).some((k) => a[k] !== b[k]);
+
 export default function WheelSelector({
   selectedWheelId,
   onSelect,
@@ -255,20 +291,9 @@ export default function WheelSelector({
   const [fairnessMode, setFairnessMode] = useState(false);
   const [rotateCuisines, setRotateCuisines] = useState(false);
   const [showInvite, setShowInvite] = useState<{ wheelId: number; token: string; name: string } | null>(null);
-  const [editWheel, setEditWheel] = useState<{
-    id: number;
-    name: string;
-    isShared: boolean;
-    isPublic: boolean;
-    exclusionDays: number;
-    fairnessMode: boolean;
-    rotateCuisines: boolean;
-    votingEnabled: boolean;
-    distanceEnabled: boolean;
-    originLabel: string;
-    originLat: number | null;
-    originLng: number | null;
-  } | null>(null);
+  const [editWheel, setEditWheel] = useState<WheelForm | null>(null);
+  /** The same form as it was when the sheet opened: Save appears once they differ. */
+  const [openedForm, setOpenedForm] = useState<WheelForm | null>(null);
   /** Expanded origin editor. Collapsed by default once an office is stored, so
    *  a wheel that already HAS one shows it instead of blank inputs. */
   const [editingOrigin, setEditingOrigin] = useState(false);
@@ -321,7 +346,7 @@ export default function WheelSelector({
     // Collapsed when the wheel already has an office; expanded when it doesn't,
     // because then there is genuinely something to fill in.
     setEditingOrigin(wheel.originLat == null || wheel.originLng == null);
-    setEditWheel({
+    const form: WheelForm = {
       id: wheel.id,
       name: wheel.name,
       isShared: wheel.isShared,
@@ -334,7 +359,10 @@ export default function WheelSelector({
       originLabel: wheel.originLabel === DEFAULT_ORIGIN_LABEL ? "" : (wheel.originLabel ?? ""),
       originLat: wheel.originLat == null ? null : Number(wheel.originLat),
       originLng: wheel.originLng == null ? null : Number(wheel.originLng),
-    });
+    };
+    setOpenedForm(form);
+    setEditWheel(form);
+    setUpdateError(null);
   };
 
   // Expose an imperative opener so the Wheel tab's gear icon can launch
@@ -824,32 +852,29 @@ export default function WheelSelector({
         </DialogContent>
       </Dialog>
 
-      {/* Wheel settings dialog */}
-      <Dialog open={!!editWheel} onOpenChange={(open) => { if (!open) setEditWheel(null); }}>
-        {/* This dialog is the app's longest, and on a phone it used to overflow the
-            viewport with Save stranded off-screen. It now owns its own layout: a
-            pinned title, a single scrolling body, and a pinned footer so Save is
-            always reachable no matter how many sections are expanded. (p-0 +
-            flex-col overrides DialogContent's default grid/padding.) */}
-        <DialogContent
-          className="glass-sheet max-w-sm p-0 gap-0 flex flex-col max-h-[calc(100dvh-2rem)] overflow-hidden"
+      {/* Wheel settings. The same paper bottom sheet as "This round": glass here
+          let the persimmon Spin button bleed through the rows. */}
+      <Sheet open={!!editWheel} onOpenChange={(open) => { if (!open) setEditWheel(null); }}>
+        <SheetContent
+          side="bottom"
+          className="gap-0 h-[92dvh] bg-paper after:hidden md:h-auto md:max-h-[88dvh] md:max-w-xl md:mx-auto"
           aria-describedby={undefined}
           /* Radix focuses the first field on open, which is the name — and on
-             a phone that selects it and raises the keyboard over the dialog
+             a phone that selects it and raises the keyboard over the sheet
              most people opened to look at, not to rename. */
           onOpenAutoFocus={(e) => e.preventDefault()}
         >
-          <DialogHeader className="px-5 pt-5 pb-3 flex-shrink-0">
-            <DialogTitle className="type-section" style={{ color: "var(--ink-warm)" }}>{t("settings.title")}</DialogTitle>
-          </DialogHeader>
+          <SheetHeader className="shrink-0 pt-2 pl-5 pr-4">
+            <SheetTitle className="text-xl font-bold whitespace-nowrap" style={{ color: "var(--ink-warm)" }}>{t("settings.title")}</SheetTitle>
+          </SheetHeader>
           {editWheel && (
-            /* A BLOCK with space-y — deliberately not `flex flex-col gap-4`. As a
-               flex column its children (flex-shrink defaults to 1, and index.css's
-               unlayered `.flex{min-height:0}` removes the auto min-height floor)
-               got squashed below their content height once the body overflowed, so
-               the origin input, the locate button and the status lines rendered on
-               top of each other. */
-            <div className="space-y-4 px-5 pb-5 overflow-y-auto overscroll-contain flex-1 min-h-0">
+            /* A BLOCK with space-y, not a flex column: as flex children the
+               sections were squashed below their content height once the body
+               overflowed, and rendered on top of each other. */
+            <div
+              className="space-y-7 px-5 pt-2 overflow-y-auto overscroll-contain flex-1 min-h-0"
+              style={{ paddingBottom: "calc(env(safe-area-inset-bottom) + 2rem)" }}
+            >
               {/* Members can open this dialog, so say why nothing responds
                   BEFORE they try. The footer note alone came too late — it sits
                   past everything they just failed to change. */}
@@ -861,15 +886,15 @@ export default function WheelSelector({
                   </p>
                 </div>
               )}
-              <SettingsSection>{t("settings.section.basics")}</SettingsSection>
               <Input
+                aria-label={t("settings.namePlaceholder")}
                 placeholder={t("settings.namePlaceholder")}
                 value={editWheel.name}
                 onChange={(e) => setEditWheel({ ...editWheel, name: e.target.value })}
                 disabled={!canEdit}
-                className="bg-secondary/50"
               />
-              <SettingsSection>{t("settings.section.sharing")}</SettingsSection>
+              <SettingsGroup title={t("settings.section.sharing")}>
+              <div className="flex flex-col gap-3">
               <SwitchRow
                 id="settings-shared"
                 label={t("settings.create.shared")}
@@ -890,37 +915,25 @@ export default function WheelSelector({
                 const token = persisted?.inviteToken ?? null;
                 const regenerate = () => { const id = editWheel.id; setEditWheel(null); regenInvite.mutate({ id }); };
                 return (
-                  <div className="-mt-1 flex flex-col gap-2 rounded-lg border border-border/40 bg-secondary/30 p-3">
-                    <div className="flex items-center gap-1.5 text-sm text-muted-foreground">
-                      <Users size={14} className="flex-shrink-0" /> {t("settings.invite.team")}
-                    </div>
+                  <div className="flex flex-col gap-2">
                     {!sharedLive ? (
                       <p className="type-meta text-muted-foreground">{t("settings.invite.enableFirst")}</p>
                     ) : token ? (
                       <>
-                        <div className="flex items-center gap-2">
-                          <Input
-                            readOnly
-                            value={inviteLinkFor(token)}
-                            onFocus={(e) => e.currentTarget.select()}
-                            className="bg-background/60 type-meta font-mono"
-                          />
-                          <Button size="icon" variant="outline" title={t("settings.invite.copyTitle")} onClick={() => copyLink(inviteLinkFor(token), t("settings.copy.invite"))}>
-                            <Copy size={14} />
-                          </Button>
-                          <Button size="icon" variant="outline" title={t("settings.invite.shareTitle")} onClick={() => shareInviteLink(token, editWheel.name)}>
-                            <Share2 size={14} />
-                          </Button>
-                        </div>
+                        <LinkButtons
+                          kind="invite"
+                          onCopy={() => copyLink(inviteLinkFor(token), t("settings.copy.invite"))}
+                          onShare={() => shareInviteLink(token, editWheel.name)}
+                        />
+                        <p className="type-meta text-muted-foreground">{t("settings.invite.anyone")}</p>
                         {/* Members may pass the existing link on — that's how a
                             team grows — but issuing a NEW token is owner-only on
                             the server, so don't offer a button that 403s. */}
                         {canEdit && (
-                          <button type="button" onClick={regenerate} className="self-start type-meta text-muted-foreground hover:text-foreground underline underline-offset-2">
+                          <button type="button" onClick={regenerate} className="self-start min-h-11 -my-2 type-meta text-muted-foreground hover:text-foreground underline underline-offset-2">
                             {t("settings.invite.regenerate")}
                           </button>
                         )}
-                        <p className="type-meta text-muted-foreground">{t("settings.invite.anyone")}</p>
                       </>
                     ) : canEdit ? (
                       <>
@@ -935,9 +948,23 @@ export default function WheelSelector({
                   </div>
                 );
               })()}
+              </div>
+              {/* Always listed, right under the switch it depends on. It used to
+                  appear only on a shared wheel, at the end of the spin rules, and
+                  an owner looking for it concluded it did not exist. */}
+              <SwitchRow
+                id="settings-voting"
+                label={t("settings.rules.voting")}
+                description={t(editWheel.isShared ? "settings.rules.votingDesc" : "settings.rules.votingNeedsTeam")}
+                disabled={!canEdit || !editWheel.isShared}
+                checked={editWheel.isShared && editWheel.votingEnabled}
+                onCheckedChange={(v) => setEditWheel({ ...editWheel, votingEnabled: v })}
+              />
+              <div className="flex flex-col gap-3">
               <SwitchRow
                 id="settings-public"
                 label={t("settings.public.label")}
+                description={t("settings.public.desc")}
                 disabled={!canEdit}
                 checked={editWheel.isPublic}
                 onCheckedChange={(v) => setEditWheel({ ...editWheel, isPublic: v })}
@@ -946,34 +973,28 @@ export default function WheelSelector({
                 // The link is live only once isPublic is persisted; if it was just
                 // toggled on this session, say so instead of implying it already works.
                 const live = wheels?.find((w) => w.id === editWheel.id)?.isPublic === true;
-                const publicUrl = `${window.location.origin}/w/${editWheel.id}`;
                 return (
-                  <div className="-mt-1 flex flex-col gap-2 rounded-lg border border-border/40 bg-secondary/30 p-3">
-                    <div className="flex items-center gap-2">
-                      <Input
-                        readOnly
-                        value={publicUrl}
-                        onFocus={(e) => e.currentTarget.select()}
-                        className="bg-background/60 type-meta font-mono"
-                      />
-                      <Button size="icon" variant="outline" title={t("settings.public.copyTitle")} onClick={() => copyPublicLink(editWheel.id)}>
-                        <Copy size={14} />
-                      </Button>
-                      <Button size="icon" variant="outline" title={t("settings.public.shareTitle")} onClick={() => sharePublicLink(editWheel.id, editWheel.name)}>
-                        <Share2 size={14} />
-                      </Button>
-                    </div>
-                    <p className={`type-meta flex items-center gap-1.5 ${live ? "" : "text-muted-foreground"}`} style={live ? { color: "var(--ok)" } : undefined}>
-                      <Globe size={12} className="flex-shrink-0" />
-                      {live ? t("settings.public.live") : t("settings.public.pending")}
-                    </p>
-                    {live && <CopyCountNote wheelId={editWheel.id} />}
+                  <div className="flex flex-col gap-2">
+                    {live ? (
+                      <>
+                        <LinkButtons
+                          kind="public"
+                          onCopy={() => copyPublicLink(editWheel.id)}
+                          onShare={() => sharePublicLink(editWheel.id, editWheel.name)}
+                        />
+                        <CopyCountNote wheelId={editWheel.id} />
+                      </>
+                    ) : (
+                      <p className="type-meta text-muted-foreground">{t("settings.public.pending")}</p>
+                    )}
                   </div>
                 );
               })()}
-              <SettingsSection>{t("settings.section.rules")}</SettingsSection>
-              <div className="flex items-center justify-between">
-                <Label className="text-sm text-muted-foreground">{t("settings.rules.exclusion")}</Label>
+              </div>
+              </SettingsGroup>
+              <SettingsGroup title={t("settings.section.rules")}>
+              <div className="flex items-center justify-between gap-3">
+                <Label className="text-[0.9375rem] font-normal text-foreground">{t("settings.rules.exclusion")}</Label>
                 <Select disabled={!canEdit} value={String(editWheel.exclusionDays)} onValueChange={(v) => setEditWheel({ ...editWheel, exclusionDays: parseInt(v) })}>
                   <SelectTrigger size="sm" className="w-28 bg-secondary/50">
                     <SelectValue />
@@ -1001,18 +1022,9 @@ export default function WheelSelector({
                 checked={editWheel.rotateCuisines}
                 onCheckedChange={(v) => setEditWheel({ ...editWheel, rotateCuisines: v })}
               />
-              {editWheel.isShared && (
-                <SwitchRow
-                  id="settings-voting"
-                  label={t("settings.rules.voting")}
-                  description={t("settings.rules.votingDesc")}
-                  disabled={!canEdit}
-                  checked={editWheel.votingEnabled}
-                  onCheckedChange={(v) => setEditWheel({ ...editWheel, votingEnabled: v })}
-                />
-              )}
+              </SettingsGroup>
 
-              <SettingsSection>{t("settings.section.distance")}</SettingsSection>
+              <SettingsGroup title={t("settings.section.distance")}>
               {/* Distance mode — its origin (paste a link / geolocate) is resolved
                   into local state here and only actually persisted by the single
                   save button below, together with everything else in this dialog. */}
@@ -1105,15 +1117,15 @@ export default function WheelSelector({
                   </>
                 )}
               </div>
+              </SettingsGroup>
 
               {/* Danger zone — owner only, and last, so it can't be reached by
                   accident on the way to anything else. */}
               {canEdit && (
-                <>
-                  <SettingsSection>{t("settings.section.danger")}</SettingsSection>
-                  <div className="flex items-center justify-between gap-3 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2.5">
-                    <div className="flex flex-col min-w-0">
-                      <span className="text-sm">{t("settings.danger.title")}</span>
+                <SettingsGroup title={t("settings.section.danger")}>
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex flex-col gap-0.5 min-w-0">
+                      <span className="text-[0.9375rem]">{t("settings.danger.title")}</span>
                       <span className="type-meta text-muted-foreground">{t("settings.danger.desc")}</span>
                     </div>
                     <button
@@ -1125,41 +1137,33 @@ export default function WheelSelector({
                       <Trash2 size={13} /> {t("settings.danger.delete")}
                     </button>
                   </div>
-                </>
+                </SettingsGroup>
               )}
-
             </div>
           )}
-          {/* Pinned footer — outside the scroll area, so Save (and any error) is
-              visible whatever the body is scrolled to. */}
-          {editWheel && (
+          {/* Save turns up when there is something to save, and until then the
+              rows have the whole sheet. Pinned below the scroll area, so it and
+              any error are visible whatever the body is scrolled to. */}
+          {editWheel && canEdit && openedForm && isChanged(editWheel, openedForm) && (
             <div
-              className="flex flex-col gap-2 px-5 py-4 flex-shrink-0"
-              style={{ borderTop: "1px solid var(--border)", background: "var(--glass-opaque)" }}
+              className="flex flex-col gap-2 px-5 pt-3 flex-shrink-0 border-t"
+              style={{ paddingBottom: "calc(env(safe-area-inset-bottom) + 0.75rem)" }}
             >
               <ErrorChip error={updateError} onDismiss={() => setUpdateError(null)} />
               <ErrorChip error={originError} onDismiss={() => setOriginError(null)} />
-              {canEdit ? (
-                <Button
-                  onClick={saveWheelSettings}
-                  disabled={!editWheel.name.trim() || savingWheelSettings}
-                  className="w-full"
-                >
-                  {savingWheelSettings ? (
-                    <span className="flex items-center gap-2"><span className="w-3.5 h-3.5 border-2 border-current/30 border-t-current rounded-full animate-spin" />{t("settings.save.saving")}</span>
-                  ) : t("settings.save.submit")}
-                </Button>
-              ) : (
-                /* Members see the settings but can't change them — no Save at
-                   all, rather than a button that would only fail server-side. */
-                <p className="type-meta text-muted-foreground text-center py-1">
-                  {t("settings.save.ownerOnly")}
-                </p>
-              )}
+              <Button
+                onClick={saveWheelSettings}
+                disabled={!editWheel.name.trim() || savingWheelSettings}
+                className="w-full"
+              >
+                {savingWheelSettings ? (
+                  <span className="flex items-center gap-2"><span className="w-3.5 h-3.5 border-2 border-current/30 border-t-current rounded-full animate-spin" />{t("settings.save.saving")}</span>
+                ) : t("settings.save.submit")}
+              </Button>
             </div>
           )}
-        </DialogContent>
-      </Dialog>
+        </SheetContent>
+      </Sheet>
 
       {/* Delete confirmation — one dialog for both entry points (the row kebab
           and the settings danger zone), rendered here at the root so neither of
