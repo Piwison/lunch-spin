@@ -41,6 +41,12 @@ production.
   (`…vercel.app/api/auth/google/callback`) must be in the OAuth client's
   Authorized redirect URIs, and staging `APP_ORIGIN` must equal the staging
   URL — otherwise sign-in bounces.
+- **Migrations apply themselves:** the build ends with
+  `scripts/migrate-on-deploy.mjs`, which applies pending *additive* migrations to
+  this deployment's own `DATABASE_URL` before it goes live (`staging` and
+  production only; other previews carry the production URL and are skipped). A
+  migration that drops or rewrites something fails the build instead: run
+  `drizzle-kit migrate` by hand, then redeploy.
 - **⚠️ Never `vercel --prod` from a clone linked to `lunch-spin`** — that
   deploys to *production*, not staging. Staging ships only via
   `git push origin staging`.

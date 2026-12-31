@@ -46,6 +46,8 @@ From your machine (or a one-off job) with the prod `DATABASE_URL` exported:
 DATABASE_URL='<prod url>' pnpm exec drizzle-kit migrate
 ```
 Verify the tables exist (users, wheels, restaurants, tags, spin_history, …).
+(First setup only. After that the Vercel build applies additive migrations itself — see STAGING.md.)
+
 (See mistake-log #2: generated ≠ applied — always run `migrate` against prod.)
 
 ## 5. Deploy on Vercel (free)
