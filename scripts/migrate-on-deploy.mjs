@@ -25,6 +25,13 @@ const stop = msg => {
   process.exit(1);
 };
 
+// "Don't know where I am" must not read as "nothing to do": the code would go
+// live ahead of its database.
+if (process.env.VERCEL && !process.env.VERCEL_ENV) {
+  stop(
+    "VERCEL_ENV is not set: turn on system environment variables for this project."
+  );
+}
 const target = migrationTarget(process.env);
 if (!target) {
   say("not production or staging — skipped.");
@@ -50,6 +57,14 @@ const conn = await mysql
   );
 
 try {
+  // Two Vercel projects build the staging branch at once. The second waits, then
+  // finds nothing left to apply. Released when the connection closes.
+  const [[lock]] = await conn.query(
+    "SELECT GET_LOCK('lunch-spin-migrate', 60) AS ok"
+  );
+  if (Number(lock.ok) !== 1)
+    throw new Error("another deploy is still migrating.");
+
   const has = async table =>
     (await conn.query("SHOW TABLES LIKE ?", [table]))[0].length > 0;
   const last = (await has("__drizzle_migrations"))
